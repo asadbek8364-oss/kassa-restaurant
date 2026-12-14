@@ -7,8 +7,14 @@
 // Источник — база Laravel (SQLite-файл) или выгрузка прежней базы D1 в SQL. Переносятся магазины, сотрудники
 // (PIN — только хэши: bcrypt Laravel воркер принимает и при входе перехэширует), входы, товары и документы
 // с прежними id. Недостающие в источнике колонки получают значения по умолчанию новой схемы (uuid сотрудников —
-// новые). Временные данные (cache, блокировки PIN) не переносятся. Результат — INSERT-ы для
-// `wrangler d1 execute kassa --remote --file kassa-data.sql` в пустую базу после `wrangler d1 migrations apply`.
+// новые). Временные данные (cache, блокировки PIN) не переносятся.
+//
+// Без флагов результат — INSERT-ы в пустую базу после `wrangler d1 migrations apply`.
+// С --replace-schema — перенос на месте одним файлом: старые таблицы кассы удаляются, создаётся схема
+// worker/migrations (миграция отмечается в d1_migrations), затем вставляются данные:
+//   wrangler d1 export kassa --remote --output kassa-backup.sql
+//   node worker/scripts/migrate-to-d1.mjs --from kassa-backup.sql --out kassa-migrate.sql --replace-schema
+//   wrangler d1 execute kassa --remote --file kassa-migrate.sql
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -154,6 +160,23 @@ export function toSql(rows) {
   return `${parts.join('\n\n')}\n`;
 }
 
+/** Таблицы прежних версий кассы, которых нет в новой схеме (удаляются при переносе на месте). */
+const LEGACY = ['kassa_login_attempts'];
+
+/** Перенос на месте: удалить таблицы кассы (дочерние раньше родительских), создать схему, вставить данные. */
+export function replaceSchemaSql(rows) {
+  const drops = [...LEGACY, ...[...TABLES].reverse(), 'cache'].map((t) => `DROP TABLE IF EXISTS "${t}";`);
+  return [
+    '-- Перенос базы кассы на схему worker/migrations/0001_kassa_schema.sql (на месте, одним файлом)',
+    'PRAGMA defer_foreign_keys = on;',
+    ...drops,
+    readFileSync(SCHEMA, 'utf8').trim(),
+    'CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);',
+    "INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0001_kassa_schema.sql');",
+    toSql(rows),
+  ].join('\n');
+}
+
 function main(argv) {
   const arg = (name) => {
     const i = argv.indexOf(name);
@@ -166,7 +189,7 @@ function main(argv) {
     process.exit(2);
   }
   const { rows, warnings, skipped } = convert(openSource(from));
-  writeFileSync(outFile, toSql(rows));
+  writeFileSync(outFile, argv.includes('--replace-schema') ? replaceSchemaSql(rows) : toSql(rows));
   for (const w of warnings) console.error(`! ${w}`);
   if (skipped.length) console.error(`Не переносятся (нет в новой схеме): ${skipped.join(', ')}`);
   for (const t of TABLES) console.error(`${t}: ${rows[t].length}`);

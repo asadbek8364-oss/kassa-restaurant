@@ -21,12 +21,14 @@ const PIN = '482915';
 
 let dir;
 let server;
+// Без телеметрии и без .env из корня репозитория (wrangler dev иначе подмешивает его переменные).
+const ENV = { ...process.env, WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false' };
 
 function startWorker() {
   const child = spawn(WRANGLER, [
     'dev', '--config', CONFIG, '--env', '', '--persist-to', dir, '--port', String(PORT), '--ip', '127.0.0.1',
     '--var', 'APP_ENV:production', '--var', `KASSA_SETUP_CODE:${SETUP_CODE}`, '--show-interactive-dev-session=false',
-  ], { cwd: WORKER, detached: true, stdio: 'ignore', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  ], { cwd: WORKER, detached: true, stdio: 'ignore', env: ENV });
   return child;
 }
 
@@ -67,7 +69,7 @@ async function call(method, path, body, token) {
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'kassa-d1-'));
   const migrate = spawnSync(WRANGLER, ['d1', 'migrations', 'apply', 'kassa', '--local', '--config', CONFIG, '--env', '', '--persist-to', dir], {
-    cwd: WORKER, encoding: 'utf8', env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+    cwd: WORKER, encoding: 'utf8', env: { ...ENV, CI: 'true' },
   });
   assert.equal(migrate.status, 0, migrate.stderr || migrate.stdout);
   server = startWorker();
