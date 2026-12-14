@@ -8,6 +8,7 @@ use App\Models\Restaurant\Category;
 use App\Models\Restaurant\Dish;
 use App\Support\Kassa\StoreContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
 use Tests\TestCase;
 
 /** Доступ по ролям: один PIN-вход, роль определяет приложение; официант и повар не попадают в чужие интерфейсы. */
@@ -87,6 +88,27 @@ class RoleAccessTest extends TestCase
 
         // администратор ресторана ведёт склад в кассе
         $this->postJson('/api/kassa/login', ['employee_id' => $this->admin->id, 'pin' => '5728'])->assertOk();
+    }
+
+    public function test_restaurant_apps_do_not_link_to_the_kassa(): void
+    {
+        // «Касса и склад» — отдельное приложение: её нет в списке приложений даже у администратора с доступом к кассе
+        // (из этого списка строится диалог сотрудника у официанта и кассира)
+        $this->actAs($this->admin);
+        $this->getJson('/api/restaurant/me')->assertOk()->assertJsonPath('apps.*.app', ['admin', 'waiter', 'cashier', 'kitchen']);
+
+        // ни раздела «Склад» и пункта кассы в «Приложениях» админки, ни других ссылок и упоминаний кассы в приложениях
+        // ресторана и в демо-версии; /api/kassa (первая настройка, рестораны владельца) — внутренний механизм, он остаётся
+        $files = [
+            ...glob(public_path('restaurant/*.js')),
+            ...glob(resource_path('views/restaurant/*.blade.php')),
+            ...glob(resource_path('views/restaurant/*/*.blade.php')),
+            base_path('demo/index.html'), base_path('demo/guide.html'), base_path('demo/assets/launcher.js'), base_path('demo/assets/demo-server.js'),
+        ];
+        foreach ($files as $file) {
+            $this->assertDoesNotMatchRegularExpression('~[Кк]асс[а-яё]* и склад|(?<!/api)/kassa/|kassa-(sklad|demo)~u', File::get($file), $file);
+        }
+        $this->assertDoesNotMatchRegularExpression("~\\[\\s*'stock'~", File::get(public_path('restaurant/admin.js')));
     }
 
     public function test_restaurants_are_isolated(): void

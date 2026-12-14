@@ -16,7 +16,7 @@
   const KEY = 'restoran:';
   R.me = null;
   R.demo = window.RESTAURANT_DEMO || null;
-  R.urls = Object.assign({ admin: '/admin', waiter: '/waiter', cashier: '/cashier', kitchen: '/kitchen', kassa: '/kassa/' }, R.demo ? R.demo.urls : {});
+  R.urls = Object.assign({ admin: '/admin', waiter: '/waiter', cashier: '/cashier', kitchen: '/kitchen' }, R.demo ? R.demo.urls : {});
   R.assets = R.demo ? R.demo.assets : '/restaurant/';
 
   // ---------------------------------------------------------------- хранилище устройства
@@ -440,11 +440,7 @@
   async function finishLogin(res) {
     if (res.redirect && res.app !== R.app) {
       // роль сотрудника открывает другой интерфейс — передаём ему вход и переходим
-      if (res.app === 'kassa') {
-        try { localStorage.setItem('kassa-sklad:token', res.token); } catch (e) { /* войдёт в кассе заново */ }
-      } else {
-        R.local.set(tokenKey(res.app), res.token);
-      }
+      R.local.set(tokenKey(res.app), res.token);
       location.href = res.home;
       return;
     }
