@@ -34,3 +34,10 @@ planning/
 bun.lock
 whatsapp-service/bun.lock
 /storage/pail
+
+# Cloudflare Worker кассы: зависимости, локальная D1 и секреты wrangler dev
+/worker/node_modules
+/.wrangler
+/worker/.wrangler
+.dev.vars
+.dev.vars.*
