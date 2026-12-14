@@ -77,17 +77,19 @@ class RoleAccessTest extends TestCase
 
     public function test_waiter_and_cook_have_no_access_to_the_kassa(): void
     {
+        // «Касса и склад» работает на Cloudflare Workers (worker/): её входа, данных и продаж в Laravel нет
+        $this->getJson('/api/kassa/options')->assertNotFound();
+        $this->postJson('/api/kassa/login', ['employee_id' => $this->cook->id, 'pin' => '3957'])->assertNotFound();
         $this->actAs($this->waiter);
-        $this->getJson('/api/kassa/bootstrap')->assertForbidden()->assertJsonPath('home', '/waiter');
-        $this->postJson('/api/kassa/sales', ['items' => [], 'payment' => 'cash'])->assertForbidden();
+        $this->getJson('/api/kassa/bootstrap')->assertNotFound();
+        $this->postJson('/api/kassa/sales', ['items' => [], 'payment' => 'cash'])->assertNotFound();
 
-        // в кассе нет официантов и поваров на экране входа, PIN-вход в кассу им закрыт
-        $this->assertSame(['Дилшод Каримов'], array_column($this->getJson('/api/kassa/options')->json('employees'), 'name'));
-        $this->postJson('/api/kassa/login', ['employee_id' => $this->cook->id, 'pin' => '3957'])
-            ->assertUnprocessable()->assertJsonPath('errors.employee_id.0', 'Ваш интерфейс — экран кухни: /kitchen');
-
-        // администратор ресторана ведёт склад в кассе
-        $this->postJson('/api/kassa/login', ['employee_id' => $this->admin->id, 'pin' => '5728'])->assertOk();
+        // остались рестораны владельца: официанту, повару и администратору они закрыты
+        $this->postJson('/api/kassa/stores', ['name' => 'Мой'])->assertForbidden()->assertJsonPath('home', '/waiter');
+        $this->actAs($this->cook);
+        $this->postJson('/api/kassa/stores', ['name' => 'Мой'])->assertForbidden()->assertJsonPath('home', '/kitchen');
+        $this->actAs($this->admin);
+        $this->postJson('/api/kassa/stores', ['name' => 'Мой'])->assertForbidden();
     }
 
     public function test_restaurant_apps_do_not_link_to_the_kassa(): void

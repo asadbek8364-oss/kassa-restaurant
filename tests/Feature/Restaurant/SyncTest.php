@@ -3,8 +3,10 @@
 namespace Tests\Feature\Restaurant;
 
 use App\Models\Kassa\Audit;
+use App\Models\Kassa\AuditItem;
 use App\Models\Kassa\Employee;
 use App\Models\Kassa\Income;
+use App\Models\Kassa\IncomeItem;
 use App\Models\Kassa\Product;
 use App\Models\Kassa\Sale;
 use App\Models\Kassa\Store;
@@ -15,13 +17,11 @@ use App\Models\Restaurant\Order;
 use App\Models\Restaurant\Settings;
 use App\Models\Restaurant\SyncLog;
 use App\Models\Restaurant\Table;
-use App\Services\Kassa\KassaService;
 use App\Services\Restaurant\Sync\HttpSyncTransport;
 use App\Services\Restaurant\Sync\SyncClient;
 use App\Services\Restaurant\Sync\SyncException;
 use App\Services\Restaurant\Sync\SyncTransport;
 use App\Services\Restaurant\Sync\SyncTransportFactory;
-use App\Support\Kassa\Ean13;
 use App\Support\Kassa\StoreContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -294,11 +294,15 @@ class SyncTest extends TestCase
 
     public function test_warehouse_movements_and_stock_are_pushed(): void
     {
-        $d12 = '478000000001';
-        $product = Product::create(['name' => 'Рис девзира, кг', 'category' => 'accessories', 'barcode' => $d12.Ean13::checkDigit($d12), 'buy_price' => 30000, 'sell_price' => 0, 'stock' => 0, 'min_stock' => 5]);
-        $kassa = app(KassaService::class);
-        $kassa->receive($this->admin, 'Оптовый рынок', [['product_id' => $product->id, 'qty' => 40, 'cost' => 31000]]);
-        $kassa->audit($this->admin, [['product_id' => $product->id, 'actual' => 37]]);
+        // приход и ревизия в общих таблицах склада (их проводила касса): синхронизация отправляет и их
+        $product = Product::create(['name' => 'Рис девзира, кг', 'category' => 'accessories', 'barcode' => '4780000000014', 'buy_price' => 30000, 'sell_price' => 0, 'stock' => 0, 'min_stock' => 5]);
+        $store = Store::current();
+        $income = Income::create(['number' => $store->takeNumber('income'), 'employee_id' => $this->admin->id, 'supplier' => 'Оптовый рынок', 'total' => 40 * 31000]);
+        IncomeItem::create(['income_id' => $income->id, 'product_id' => $product->id, 'name' => $product->name, 'qty' => 40, 'cost' => 31000]);
+        $product->update(['stock' => 40, 'buy_price' => 31000]);
+        $audit = Audit::create(['number' => $store->takeNumber('audit'), 'employee_id' => $this->admin->id]);
+        AuditItem::create(['audit_id' => $audit->id, 'product_id' => $product->id, 'name' => $product->name, 'expected' => 40, 'actual' => 37, 'cost' => 31000]);
+        $product->update(['stock' => 37]);
 
         $log = $this->sync();
         $this->assertSame('ok', $log->status, (string) $log->error);

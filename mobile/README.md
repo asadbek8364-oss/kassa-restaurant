@@ -1,6 +1,6 @@
 # Приложения «Касса и склад»
 
-Тонкие обёртки над веб-кассой `https://ablazov.duckdns.org/kassa/`:
+Тонкие обёртки над веб-кассой `https://ablazov.org/projects/kassa/`:
 
 - `android/` — Kotlin, WebView. Открыть папку в Android Studio, собрать APK/AAB.
 - `ios/` — Swift, WKWebView. Открыть `KassaSklad.xcodeproj` в Xcode на Mac, собрать IPA через Product → Archive.

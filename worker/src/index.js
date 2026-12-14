@@ -1,4 +1,4 @@
-// Cloudflare Worker «Кассы и склада»: API /api/kassa (порт Laravel-бэкенда) + статический клиент public/kassa.
+// Cloudflare Worker «Кассы и склада»: API /api/kassa (порт Laravel-бэкенда) + статический клиент worker/public.
 // Данные — в D1 (binding DB). Установочный код — секрет KASSA_SETUP_CODE (wrangler secret), в коде и логах его нет.
 
 import { handleApi } from './api.js';
@@ -9,7 +9,7 @@ import { HttpError, ValidationError, sha256Hex } from './util.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 
-/** Лимиты запросов Laravel (AppServiceProvider) → привязки Workers Rate Limiting из wrangler.toml. */
+/** Группы лимитов запросов (те же, что были в Laravel) → привязки Workers Rate Limiting из wrangler.toml. */
 const LIMITERS = { 'kassa-public': 'LIMIT_PUBLIC', 'kassa-setup': 'LIMIT_SETUP', 'kassa-login': 'LIMIT_LOGIN', 'kassa-api': 'LIMIT_API' };
 
 const TRUE = ['1', 'true', 'on', 'yes'];
@@ -230,11 +230,14 @@ async function api(request, env, cfg, url, sub) {
   }
 }
 
-// ---------------------------------------------------------------- клиент (public/kassa)
+// ---------------------------------------------------------------- клиент (worker/public)
 
-/** Скрипт, который в демо направляет клиента на API демо (у клиента это window.KASSA_API). */
-async function apiScript(origin, cfg) {
-  const code = `window.KASSA_API=${JSON.stringify(origin + cfg.apiBase)};`;
+/**
+ * Скрипт, который в демо направляет клиента на API демо (у клиента это window.KASSA_API). Путь — без домена:
+ * сайт проксирует воркер (ablazov.org → *.workers.dev), и API должен остаться на адресе самой страницы.
+ */
+async function apiScript(cfg) {
+  const code = `window.KASSA_API=${JSON.stringify(cfg.apiBase)};`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
   const hash = `sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}`;
   return { code, hash };
@@ -258,7 +261,7 @@ async function asset(request, env, cfg, url, path) {
     return new Response('Not Found', { status: 404, headers: secure(new Headers({ 'Content-Type': 'text/plain; charset=utf-8' }), 'ui') });
   }
   if (html && cfg.injectApi && res.status === 200) {
-    const { code, hash } = await apiScript(url.origin, cfg);
+    const { code, hash } = await apiScript(cfg);
     const out = new HTMLRewriter()
       .on('head', { element: (el) => el.prepend(`<script>${code}</script>`, { html: true }) })
       .transform(res);

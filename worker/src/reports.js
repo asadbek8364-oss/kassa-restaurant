@@ -1,5 +1,5 @@
-// Отчёты, журнал и прогнозы — порт KassaReportService и KassaForecastService.
-// Запросы те же, что строит Laravel (D1 — это SQLite), поэтому порядок строк при равенстве совпадает.
+// Отчёты, журнал, статистика сотрудников и прогнозы. Запросы те же, что строил прежний Laravel-бэкенд
+// (D1 — это SQLite), поэтому порядок строк при равенстве тоже прежний.
 
 import { fromDb, toDb } from './clock.js';
 import * as P from './presenter.js';

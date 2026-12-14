@@ -1,4 +1,5 @@
-// API кассы /api/kassa — те же маршруты, проверки и ответы, что у Laravel (routes/api.php, контроллеры Api/Kassa).
+// API кассы /api/kassa: те же маршруты, проверки и ответы, что у прежнего Laravel-бэкенда, — клиент worker/public
+// работает с воркером без изменений.
 // Порядок проверок как у Laravel: вход (401) → лимит запросов (429) → поиск записи по id (404) → роль (403).
 
 import { APPS, ROLES, authenticate, bearerToken, checkPin, ensureApp, ensureOwner, hashPin, issueToken, kassaPin, needsRehash, pinLimiter } from './auth.js';

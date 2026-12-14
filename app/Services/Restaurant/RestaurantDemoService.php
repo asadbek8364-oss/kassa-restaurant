@@ -13,7 +13,6 @@ use App\Models\Restaurant\Order;
 use App\Models\Restaurant\OrderItem;
 use App\Models\Restaurant\Settings;
 use App\Models\Restaurant\Table;
-use App\Services\Kassa\KassaDemoService;
 use App\Support\Kassa\Clock;
 use App\Support\Kassa\StoreContext;
 use Carbon\CarbonImmutable;
@@ -79,7 +78,7 @@ class RestaurantDemoService
     /** Демо разрешено только явно (KASSA_DEMO_ENABLED=true) и никогда на рабочем сервере. */
     public static function allowed(): bool
     {
-        return KassaDemoService::allowed();
+        return (bool) config('kassa.demo_enabled') && ! app()->environment('production');
     }
 
     /** Создаёт (пересоздаёт) демо-ресторан. Другие магазины и рестораны не трогает. */

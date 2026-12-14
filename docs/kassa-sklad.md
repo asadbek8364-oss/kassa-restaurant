@@ -2,171 +2,270 @@
 
 Мобильное веб-приложение для магазинов аксессуаров для телефонов: продажи, склад, приход, возвраты,
 инвентаризация, отчёты, прогнозы, журнал и сотрудники. Один владелец может вести несколько магазинов.
-Клиент — статические файлы в `public/kassa/`. Данные хранятся на сервере этого Laravel-приложения
-(таблицы `kassa_*`, по умолчанию в одном файле SQLite), там же выполняются все расчёты и прогнозы.
-Если сервер недоступен, продавец продолжает пробивать чеки — они копятся на телефоне и уходят на сервер сами.
+
+- **Клиент** — статические файлы в `worker/public/`.
+- **Сервер** — один Cloudflare Worker `kassa` (JavaScript без фреймворков, `worker/src/`). Все расчёты и прогнозы
+  выполняются на сервере. API `/api/kassa` — те же маршруты, коды и ответы, что у прежнего Laravel-бэкенда,
+  поэтому клиент работает с воркером без изменений.
+- **Данные** — в Cloudflare D1, база `kassa`. Схема та же, что была в SQLite: таблицы `kassa_*` и `cache`.
+- **Без сети.** Если сервер недоступен, продавец продолжает пробивать чеки. Они копятся на телефоне и уходят
+  на сервер сами.
+
 Планшетная вёрстка, установка на главный экран (PWA) и приложения-обёртки для Android и iPhone — в
 [`docs/kassa-mobile.md`](kassa-mobile.md).
 
-## Развёртывание на чистом сервере (Ubuntu 24.04)
+## Адреса
 
-Эти шаги проверены на чистом клоне: `composer install --no-dev`, SQLite, nginx + PHP-FPM 8.3, `APP_ENV=production`.
-Не проверены только получение HTTPS-сертификата (certbot) и DNS — их нужно сделать на своём домене.
+| Что | Адрес | Воркер и база |
+|-----|-------|---------------|
+| Рабочая версия | https://ablazov.org/projects/kassa/ (API — https://ablazov.org/api/kassa) | `kassa`, D1 `kassa` |
+| Демо | https://ablazov.org/projects/demo/kassa/ (API — https://ablazov.org/projects/demo/kassa-api) | `kassa-demo`, D1 `kassa-demo` |
+
+Сайт ablazov.org обслуживает Vercel (проект `ablazov-redirect`). Его правила `rewrites` в `vercel.json` проксируют
+эти пути на воркеры в `workers.dev` и сохраняют путь целиком. Воркер сам знает свой префикс: переменные
+`KASSA_BASE` (страница) и `KASSA_API_BASE` (API) в `wrangler.toml`. Нужные правила
+(`<поддомен>` — поддомен аккаунта в `workers.dev`, его печатает `wrangler deploy`):
+
+| Путь на ablazov.org | Куда |
+|---------------------|------|
+| `/projects/kassa/:path*` | `https://kassa.<поддомен>.workers.dev/projects/kassa/:path*` |
+| `/api/kassa/:path*` | `https://kassa.<поддомен>.workers.dev/api/kassa/:path*` |
+| `/projects/demo/kassa/:path*` | `https://kassa-demo.<поддомен>.workers.dev/projects/demo/kassa/:path*` |
+| `/projects/demo/kassa-api/:path*` | `https://kassa-demo.<поддомен>.workers.dev/projects/demo/kassa-api/:path*` |
+
+Правило `/projects/demo/kassa-api` добавляется вместе с новым демо: API демо лежит вне папки страницы, потому что
+офлайн-оболочка `sw.js` сохраняет в кэш всё, что запрашивается внутри неё. Адрес API демо воркер подставляет
+в страницу демо (`window.KASSA_API`) путём без домена, поэтому он совпадает с адресом страницы.
+
+Запрос к `/projects/kassa` воркер перенаправляет (301) на `/projects/kassa/`. На остальные пути он отвечает 404.
+
+## Развёртывание (Cloudflare Workers + D1)
+
+Нужен Node.js 20+ и вход в Cloudflare: `npx wrangler login` или переменная `CLOUDFLARE_API_TOKEN` с правами
+Workers Scripts: Edit и D1: Edit. Команды выполняются из папки `worker/`, конфиг — `wrangler.toml` в корне.
 
 ```bash
-# 1. Пакеты: PHP 8.3 с расширениями, nginx, git, composer
-sudo apt update
-sudo apt install -y nginx git unzip curl openssl \
-  php8.3-fpm php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-xml php8.3-curl \
-  php8.3-zip php8.3-intl php8.3-gd php8.3-bcmath
-curl -sS https://getcomposer.org/installer | php && sudo mv composer.phar /usr/local/bin/composer
-
-# 2. Код
-sudo git clone -b main \
-  https://github.com/asadbek8364-oss/point-of-sales.git /var/www/kassa
-sudo chown -R $USER /var/www/kassa
-cd /var/www/kassa
-composer install --no-dev --optimize-autoloader
-
-# 3. Настройки: .env.example уже рассчитан на рабочий сервер (production, debug выключен, SQLite)
-cp .env.example .env
-php artisan key:generate --force
-sed -i "s|^APP_URL=.*|APP_URL=https://kassa.example.uz|; s|^SANCTUM_STATEFUL_DOMAINS=.*|SANCTUM_STATEFUL_DOMAINS=kassa.example.uz|" .env
-sed -i "s|^KASSA_SETUP_CODE=.*|KASSA_SETUP_CODE=$(openssl rand -hex 6)|" .env
-grep KASSA_SETUP_CODE .env          # запишите код — он понадобится в мастере один раз
-
-# 4. База SQLite и кэш маршрутов
-touch database/database.sqlite
-php artisan migrate --force
-php artisan route:cache && php artisan view:cache && php artisan event:cache
-sudo chown -R www-data:www-data storage bootstrap/cache database
+cd worker
+npm ci
 ```
 
-`php artisan config:cache` и `php artisan optimize` не используйте: настройки документации API
-основного приложения (`config/scramble.php`) не кэшируются. Деплой самого репозитория тоже их не кэширует.
+> **Первый переход рабочей версии.** Сейчас в базе `kassa` лежат данные прежнего воркера в его схеме. Для неё —
+> раздел [«Рабочая база `kassa` на месте»](#рабочая-база-kassa-на-месте-прежний-воркер), а не новая установка:
+> `migrations apply` на ней остановится на уже существующих таблицах.
 
-5. nginx — `/etc/nginx/sites-available/kassa` (замените домен):
+**Новая установка** — на пустую базу D1. Для другого аккаунта создайте её командой `npx wrangler d1 create kassa`
+и впишите id в `wrangler.toml`.
 
-```nginx
-server {
-    listen 80;
-    server_name kassa.example.uz;
-    root /var/www/kassa/public;
-    index index.html;
-    charset utf-8;
-    client_max_body_size 2m;
-
-    add_header X-Content-Type-Options nosniff always;
-    add_header Referrer-Policy same-origin always;
-
-    # Корень сайта открывает кассу; остальная часть POS-системы на этом сервере закрыта.
-    location = / { return 302 /kassa/; }
-    location /kassa/ { try_files $uri $uri/ =404; }
-    location = /kassa/sw.js { add_header Cache-Control "no-cache" always; try_files $uri =404; }
-
-    # API кассы обрабатывает Laravel.
-    location /api/kassa/ { try_files $uri /index.php?$query_string; }
-    location = /index.php {
-        internal;
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
-    }
-
-    location / { return 404; }
-}
+```bash
+npx wrangler d1 migrations apply kassa --remote -c ../wrangler.toml
 ```
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/kassa /etc/nginx/sites-enabled/kassa
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t && sudo systemctl reload nginx
-
-# 6. HTTPS (обязательно: без него не работают камера-сканер, установка на телефон и защищённые cookie)
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d kassa.example.uz
+npx wrangler secret put KASSA_SETUP_CODE -c ../wrangler.toml
 ```
-
-7. Откройте `https://kassa.example.uz` — откроется мастер первого запуска. Введите:
-   - код установки из `.env`;
-   - название магазина;
-   - имя владельца;
-   - свой PIN (4–6 цифр).
-
-   Дальше владелец добавляет товары и продавцов, у каждого продавца свой PIN.
-
-С таким конфигом снаружи открыты только `/kassa/` и `/api/kassa/`. Остальная POS-система (`/setup`, `/login`, `/api/v1`),
-файл `.env` и файл базы снаружи недоступны.
-
-### Обновление
-
-Миграции переносят существующие данные без ручных шагов: всё, что было до появления нескольких магазинов,
-относится к первому магазину, владельцы становятся общими для всех магазинов, продавцы остаются в нём.
 
 ```bash
-cd /var/www/kassa
-git pull
-composer install --no-dev --optimize-autoloader
-# база, storage и bootstrap/cache принадлежат www-data — artisan запускаем от его имени
-sudo -u www-data php artisan migrate --force
-sudo -u www-data php artisan route:cache
-sudo -u www-data php artisan view:cache
-sudo -u www-data php artisan event:cache
+npx wrangler deploy -c ../wrangler.toml
 ```
 
-### Резервная копия
+Затем откройте https://ablazov.org/projects/kassa/. Откроется мастер первого запуска. Введите:
 
-Все данные кассы — один файл `database/database.sqlite`. Копию безопасно делать на ходу:
+- код установки (значение секрета `KASSA_SETUP_CODE`);
+- название магазина;
+- имя владельца;
+- свой PIN (4–6 цифр).
+
+Дальше владелец добавляет товары и продавцов, у каждого продавца свой PIN.
+
+**Секреты** задаются только командой `wrangler secret put`: значение вводится в консоли и хранится в Cloudflare.
+В репозитории, в `wrangler.toml`, в журналах воркера и в ответах API секретов нет. Установочный код воркер берёт
+из `KASSA_SETUP_CODE`, а если его нет — из `INSTALL_SECRET`, секрета прежнего воркера `kassa`.
+Поэтому после замены воркера заново задавать код не нужно.
+
+**Обновление.** Данные лежат в D1, поэтому новая версия и перезапуск воркера их не затрагивают:
 
 ```bash
-sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(date +%F).sqlite'"
+cd worker && npm ci && npx wrangler d1 migrations apply kassa --remote -c ../wrangler.toml && npx wrangler deploy -c ../wrangler.toml
 ```
 
-(`sudo apt install sqlite3`). Добавьте эту команду в `cron` раз в день и храните копии вне сервера.
+**Резервная копия.** Выгрузка всей базы в SQL (храните вне репозитория):
+
+```bash
+npx wrangler d1 export kassa --remote --output ~/kassa-$(date +%F).sql -c ../wrangler.toml
+```
+
+Кроме того, D1 Time Travel восстанавливает базу на любой момент за последние 30 дней (на бесплатном тарифе — 7):
+`npx wrangler d1 time-travel restore kassa --timestamp=<время> -c ../wrangler.toml`.
+
+## Перенос данных
+
+`worker/scripts/migrate-to-d1.mjs` переносит в схему D1:
+
+- магазины, сотрудников, входы, товары и документы с прежними id;
+- PIN — только хэши (bcrypt Laravel воркер принимает и при первом входе перехэширует в PBKDF2);
+- токены входа (sha256) — телефоны остаются в системе.
+
+Временные данные (блокировки PIN) не переносятся.
+
+### Рабочая база `kassa` на месте (прежний воркер)
+
+Сейчас в D1 `kassa` лежат данные прежнего воркера в его схеме. Перенос на месте занимает один файл SQL: удаляются
+старые таблицы кассы, создаётся схема `worker/migrations` (миграция отмечается в `d1_migrations`) и вставляются
+данные. Сразу после него выкладывается новый воркер, потому что старый с новой схемой не работает.
+
+1. Запомните закладку Time Travel «до переноса» (строка `bookmark`):
+
+   ```bash
+   npx wrangler d1 time-travel info kassa -c ../wrangler.toml
+   ```
+
+2. Выгрузите базу и соберите файл переноса:
+
+   ```bash
+   npx wrangler d1 export kassa --remote --output ~/kassa-before.sql -c ../wrangler.toml
+   ```
+
+   ```bash
+   node scripts/migrate-to-d1.mjs --from ~/kassa-before.sql --out ~/kassa-migrate.sql --replace-schema
+   ```
+
+3. Выполните перенос и сразу выложите воркер:
+
+   ```bash
+   npx wrangler d1 execute kassa --remote --file ~/kassa-migrate.sql -y -c ../wrangler.toml && npx wrangler deploy -c ../wrangler.toml
+   ```
+
+4. Проверьте:
+   - `npx wrangler d1 migrations apply kassa --remote -c ../wrangler.toml` отвечает «No migrations to apply»;
+   - https://ablazov.org/api/kassa/options показывает магазин «ablazov» и `"needs_setup":false`;
+   - вход по PIN на https://ablazov.org/projects/kassa/ работает, полный цикл (товар → продажа → чек →
+     возврат → остаток → отчёт за день) проходит.
+
+Откат — база и воркер вместе:
+
+```bash
+npx wrangler d1 time-travel restore kassa --bookmark=<закладка из шага 1> -c ../wrangler.toml
+```
+
+```bash
+npx wrangler rollback -c ../wrangler.toml
+```
+
+Этот путь проверен в локальной D1 на схеме прежней базы с тестовыми данными (магазин, владелец с PIN в PBKDF2,
+токены входа):
+
+- перенос выполняется без ошибок, после него «No migrations to apply»;
+- схема совпадает с чистой установкой;
+- прежний PIN и прежние токены входа работают;
+- полный цикл и отчёт за день сходятся.
+
+### Из базы Laravel (файл SQLite)
+
+```bash
+node scripts/migrate-to-d1.mjs --from ../database/database.sqlite --out ~/kassa-data.sql
+```
+
+```bash
+npx wrangler d1 migrations apply kassa --remote -c ../wrangler.toml
+```
+
+```bash
+npx wrangler d1 execute kassa --remote --file ~/kassa-data.sql -y -c ../wrangler.toml
+```
+
+Файл вставляет данные в пустую базу после `migrations apply`.
+
+## Демо
+
+Демо — отдельный воркер `kassa-demo` (`[env.demo]` в `wrangler.toml`) со своей базой D1 `kassa-demo`.
+Боевые данные он не видит и не меняет. База `kassa-demo` уже создана, её схема накатана (миграция отмечена
+в `d1_migrations`). Выкладка:
+
+1. Добавьте в `vercel.json` сайта правило `/projects/demo/kassa-api/:path*` (таблица выше). Делайте это до выкладки
+   воркера: новая страница демо сразу обращается к API по этому пути.
+2. Выложите воркер демо:
+
+   ```bash
+   npx wrangler deploy -c ../wrangler.toml --env demo
+   ```
+
+3. Откройте https://ablazov.org/projects/demo/kassa/ и в мастере нажмите «Загрузить демо-магазин». Каждую ночь в 02:17 по Ташкенту
+   (cron `17 21 * * *` UTC) воркер сам загружает демо заново, так что посетители всегда видят полный набор.
+
+Набор демо — два магазина с общим владельцем:
+
+- «Mobi Aksessuar»: 50 товаров, из них 2 залежавшихся; продавцы с PIN 2222, 3333, 4444;
+- «Mobi Aksessuar Chilonzor»: 23 товара, продавец с PIN 5555.
+
+PIN владельца — 1111. Продажи — за 30 дней.
+
+Демо включается, только если `KASSA_DEMO_ENABLED=true` и `APP_ENV` не `production`. На рабочем воркере:
+
+- `POST /api/kassa/data/demo`, `/data/wipe` и демо в мастере отвечают 404;
+- кнопок «Загрузить демо» и «Начать с чистого листа» нет.
+
+«Начать с чистого листа» очищает товары и документы только текущего магазина.
 
 ## Первый запуск и безопасность
 
 - **Демо-данных нет.** При первом открытии — мастер: код установки, название магазина, владелец и его собственный PIN.
-- **Код установки** (`KASSA_SETUP_CODE`) защищает мастер: без него посторонний мог бы создать магазин раньше владельца.
-  На рабочем сервере (`APP_ENV=production`) без заданного кода мастер закрыт и показывает, что нужно сделать.
-  После создания магазина мастер больше не открывается.
+  Признак «касса настроена» хранится в D1: мастер открыт, пока в базе нет ни одного сотрудника.
+- **Код установки** (секрет `KASSA_SETUP_CODE`) защищает мастер: без него посторонний мог бы создать магазин раньше
+  владельца. На рабочем воркере (`APP_ENV=production`) без заданного кода мастер закрыт и показывает, что нужно сделать.
+  После создания магазина мастер больше не открывается (повторная настройка — 409).
 - **PIN** — 4–6 цифр. Сервер отклоняет простые: одинаковые цифры (1111), подряд (1234, 4321), частые (2580, 1212 и т. п.).
-- После 5 неверных PIN подряд вход этого сотрудника закрыт на 15 минут.
-- PIN и токены входа хранятся только в виде хешей. Вход действует 30 дней с продлением при активности (`KASSA_TOKEN_TTL_DAYS`).
-- Отключённый сотрудник сразу теряет доступ.
+- После 5 неверных PIN подряд вход этого сотрудника закрыт на 15 минут (счётчик — в таблице `cache` в D1).
+- **PIN и токены хранятся только хэшами.** PIN — PBKDF2-SHA256 (100 000 итераций, своя соль). Токен входа —
+  48 случайных символов, в базе только его sha256.
+- Вход действует 30 дней с продлением при активности (`KASSA_TOKEN_TTL_DAYS`). Отключённый сотрудник сразу теряет доступ.
 - Только владелец может: создавать магазины и переключаться между ними, смотреть сводку по всем магазинам,
   удалять товары, добавлять, изменять и отключать сотрудников, менять название и адрес магазина.
   Продавцы продают, принимают приход, оформляют возвраты и инвентаризацию, добавляют и меняют товары — только в своём магазине.
-- У каждого маршрута свой лимит запросов (`kassa-public`, `kassa-setup`, `kassa-login`, `kassa-api` в `AppServiceProvider`).
-  Счётчики раздельные, потому что все телефоны магазина обычно выходят в сеть с одного IP.
+- **Лимиты запросов** — привязки Workers Rate Limiting в `wrangler.toml`:
+
+  | Привязка | Маршруты | Лимит | Ключ |
+  |----------|----------|-------|------|
+  | `LIMIT_PUBLIC` | `options` | 60 в минуту | IP |
+  | `LIMIT_SETUP` | `setup` | 5 в минуту | IP |
+  | `LIMIT_LOGIN` | `login` | 30 в минуту | IP |
+  | `LIMIT_API` | остальное | 300 в минуту | вход |
+
+  IP берётся из `CF-Connecting-IP`. Через прокси ablazov.org все посетители приходят с адресов Vercel, поэтому лимиты
+  по IP у них общие. Для магазина этого хватает с запасом, а перебор PIN останавливает блокировка сотрудника.
+- **Заголовки безопасности на всех ответах:**
+  - `Content-Security-Policy`: у API — `default-src 'none'; frame-ancestors 'none'`, у страницы — только свой
+    адрес, Google Fonts и jsDelivr (библиотека сканера штрих-кодов), `frame-ancestors 'self'`;
+  - `X-Content-Type-Options: nosniff`;
+  - `Referrer-Policy: strict-origin-when-cross-origin`;
+  - `X-Frame-Options`, `Permissions-Policy`, `Strict-Transport-Security`, `Cross-Origin-Opener-Policy`.
+
+  Ответы API не кэшируются (`Cache-Control: no-store, private`).
+- **Ошибки.** При непредвиденной ошибке API отвечает `{"message":"Server Error"}`. Подробности уходят только в журнал
+  воркера, без данных запроса.
 
 ## База данных
 
-По умолчанию — SQLite, файл `database/database.sqlite`. Отдельный сервер базы не нужен.
-Для одновременной работы нескольких касс в `config/database.php` включены:
+D1 — это SQLite, поэтому схема и запросы те же, что были в Laravel. В D1 нет интерактивных транзакций, поэтому
+каждая операция с остатками и деньгами (продажа, возврат, приход, инвентаризация, офлайн-чек) записывается одним
+пакетом `db.batch()` — он атомарен:
 
-| Настройка | Значение | Зачем |
-|-----------|----------|-------|
-| `DB_JOURNAL_MODE` | `wal` | Чтение не ждёт записи |
-| `DB_BUSY_TIMEOUT` | `10000` | Касса ждёт до 10 с, пока другая запишет, вместо ошибки «database is locked» |
-| `DB_TRANSACTION_MODE` | `IMMEDIATE` | Транзакция сразу занимает запись (PHP 8.4+) |
-| `DB_SYNCHRONOUS` | `normal` | Рекомендуемый режим для WAL |
+1. Данные читаются заранее.
+2. Первая команда пакета сверяет счётчик номеров документов магазина с прочитанным.
+3. Если за это время в магазине провели другой документ, сверка отменяет весь пакет, и операция повторяется на
+   свежих данных (до 6 попыток).
 
-На PHP 8.3 тот же порядок гарантирует сама касса: первая команда каждой операции — запись в строку магазина.
-Проверено: 10 параллельных процессов продают товар с остатком 3 — 3 продажи, 7 отказов «недостаточно на складе»,
-номера чеков подряд, без ошибок блокировки. Все миграции проекта проходят на чистом SQLite.
-
-Папка `database/` должна быть доступна PHP на запись: рядом с базой создаются файлы `-wal` и `-shm`.
-Для MySQL укажите `DB_CONNECTION=mysql` и параметры подключения в `.env`.
+Поэтому номера документов идут подряд без пропусков, остаток не уходит ниже нуля, а параллельные продажи последнего
+товара не продают его дважды. Повтор офлайн-чека отсекает уникальный `client_uuid`.
 
 ## Несколько магазинов
 
 - **Магазин** (`kassa_stores`) — название, адрес и своя нумерация документов (чеки с 1001, приходы, возвраты и
   инвентаризации с 1). Первый магазин создаёт мастер первого запуска, следующие — владелец:
   «Ещё → Магазины → Добавить» или название магазина в шапке → «Новый магазин».
-- **Изоляция.** Товары, чеки, возвраты, приходы, инвентаризации и их позиции хранят `store_id`. Глобальный scope
-  `StoreScope` (трейт `BelongsToStore`) добавляет `store_id = <текущий магазин>` к каждому запросу этих моделей,
-  в том числе к подстановке моделей из маршрута (`/products/{id}` чужого магазина → 404) и к запросам отчётов с `join`.
-  Штрих-код уникален в пределах магазина: один и тот же товар может быть в двух магазинах.
+- **Изоляция.** Товары, чеки, возвраты, приходы, инвентаризации и их позиции хранят `store_id`. Каждый запрос воркера к
+  этим таблицам ограничен текущим магазином, в том числе поиск записи по id из адреса (`/products/{id}` чужого
+  магазина → 404) и запросы отчётов с `join`. Штрих-код уникален в пределах магазина: один и тот же товар может быть
+  в двух магазинах.
 - **Сотрудники.** Продавец работает в одном магазине (`store_id`), владелец — во всех (`store_id = NULL`).
   В магазине видны его продавцы и владельцы; продавца добавляют, находясь в нужном магазине.
 - **Текущий магазин** хранится в токене входа (`kassa_tokens.store_id`). Продавец всегда попадает в свой магазин;
@@ -175,11 +274,11 @@ sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(d
   позволяет выбрать другой магазин. Корзина, приход и пересчёт хранятся на телефоне отдельно для каждого магазина.
 - **Сводка владельца** (`GET /stores?period=today|week|month`): по каждому магазину выручка, чеки, средний чек,
   валовая прибыль, стоимость склада, «мало на складе», «скоро закончатся» и деньги в товарах без продаж — и итог
-  по всем магазинам. Каждый магазин считается теми же отчётами, что и сам магазин (`StoreContext::run`).
+  по всем магазинам. Каждый магазин считается теми же отчётами, что и сам магазин.
 
 ## Прогнозы
 
-Обычная статистика на сервере (`app/Services/Kassa/KassaForecastService.php`), без внешних сервисов.
+Обычная статистика на сервере (`worker/src/reports.js`), без внешних сервисов.
 
 1. **История.** Для каждого товара — ряд «продано штук за день» за последние **28 полных дней** в часовом поясе
    магазина. Сегодняшний неполный день не учитывается; у нового товара ряд начинается со дня его создания.
@@ -217,7 +316,8 @@ sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(d
 ### Правило разрешения конфликтов по остаткам
 
 Офлайн-чек — свершившийся факт: товар уже у покупателя, деньги в кассе. Поэтому сервер **никогда не отклоняет его из-за
-остатков** (в отличие от онлайн-продажи, где «недостаточно на складе» — ошибка):
+остатков** (в отличие от онлайн-продажи, где «недостаточно на складе» — ошибка). Правило — `syncOffline` в
+`worker/src/kassa.js`:
 
 1. Товар списывается, сколько есть, **остаток не уходит ниже нуля**. Если пока чек ждал отправки, товар продали
    с другого телефона, недостающее количество записывается в позицию чека (`kassa_sale_items.shortage`).
@@ -234,18 +334,6 @@ sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(d
 
 Пример: последний чехол (остаток 1) продали без связи на двух телефонах. Первый пришедший чек списывает его (остаток 0),
 второй сохраняется с расхождением 1 шт; оба чека — в выручке, остаток 0, владелец видит расхождение в журнале.
-
-## Демо (только для разработки)
-
-Два магазина с общим владельцем: «Mobi Aksessuar» (50 товаров, из них 2 залежавшихся, продавцы с PIN 2222, 3333, 4444)
-и «Mobi Aksessuar Chilonzor» (23 товара, продавец с PIN 5555); PIN владельца 1111; продажи за 30 дней.
-Работает, только если `KASSA_DEMO_ENABLED=true` и `APP_ENV` не `production`. На рабочем сервере:
-
-- команды `php artisan kassa:demo` нет;
-- `POST /api/kassa/data/demo`, `/data/wipe` и демо в мастере отвечают 404;
-- кнопок «Загрузить демо» и «Начать с чистого листа» нет.
-
-«Начать с чистого листа» очищает товары и документы только текущего магазина.
 
 ## Что считает сервер
 
@@ -279,6 +367,8 @@ sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(d
 ## API
 
 Все запросы — JSON. Всем, кроме `options`, `setup` и `login`, нужен заголовок `Authorization: Bearer <token>`.
+Ошибки проверки — 422 `{"message", "errors"}`, нет входа — 401, нет прав — 403, нет записи или маршрута — 404,
+лимит запросов — 429.
 
 | Метод и путь | Назначение |
 |--------------|------------|
@@ -300,34 +390,45 @@ sqlite3 /var/www/kassa/database/database.sqlite ".backup '/var/backups/kassa-$(d
 | `PUT /api/kassa/store` | Название и адрес текущего магазина (владелец) |
 | `GET /api/kassa/stores?period=`, `POST /api/kassa/stores` | Сводка по всем магазинам, новый магазин (владелец) |
 | `POST /api/kassa/stores/{id}/switch` | Переключить вход владельца на другой магазин |
+| `POST /api/kassa/data/demo`, `POST /api/kassa/data/wipe` | Загрузить демо, очистить магазин (владелец; только на демо) |
 
 ## Разработка на своём компьютере
 
 ```bash
-cp .env.example .env
-# APP_ENV=local, APP_DEBUG=true, APP_URL=http://localhost:8000, SESSION_SECURE_COOKIE=false
-# по желанию KASSA_DEMO_ENABLED=true для демо-магазинов
-php artisan key:generate
-touch database/database.sqlite && php artisan migrate
-php artisan serve        # http://localhost:8000/kassa/index.html
-php artisan test --filter=Kassa
+cd worker
+npm ci
+npx wrangler d1 migrations apply kassa --local -c ../wrangler.toml
+npm run dev        # http://localhost:8787/projects/kassa/ — воркер и локальная D1 в .wrangler/
+npm test           # приёмка на локальной D1, демо-воркер и правила кассы; сеть не нужна
 ```
+
+Локальные переменные — в файле `.dev.vars` в корне репозитория (рядом с `wrangler.toml`, он в `.gitignore`).
+Например, `APP_ENV=local` открывает мастер без кода, а `APP_ENV=local` вместе с `KASSA_DEMO_ENABLED=true` включает
+демо-данные. Без `.dev.vars` wrangler подмешивает `.env` Laravel из корня; чтобы этого не было, создайте
+`.dev.vars`, хотя бы пустой.
 
 ## Код
 
 | Где | Что |
 |-----|-----|
-| `database/migrations/2026_11_02_000001_create_kassa_tables.php` | Таблицы `kassa_*` |
-| `database/migrations/2026_11_03_000001_add_kassa_multi_store_and_offline.php` | `store_id` во всех таблицах, нумерация и штрих-коды в пределах магазина, поля офлайн-чеков |
-| `app/Models/Kassa/` | Модели; `Concerns/BelongsToStore.php` и `Scopes/StoreScope.php` — изоляция магазинов |
-| `app/Support/Kassa/StoreContext.php` | Магазин текущего запроса |
-| `app/Services/Kassa/KassaService.php` | Продажа, офлайн-чек (`syncOffline` — правило конфликтов), возврат, приход, инвентаризация, товары |
-| `app/Services/Kassa/KassaReportService.php` | Сводки, отчёты, журнал, статистика сотрудников |
-| `app/Services/Kassa/KassaForecastService.php` | Прогнозы |
-| `app/Services/Kassa/KassaDemoService.php` | Демо-магазины (только вне production) |
-| `app/Rules/KassaPin.php` | Проверка PIN на простоту |
-| `app/Http/Controllers/Api/Kassa/` | API |
-| `app/Http/Middleware/AuthenticateKassa.php`, `EnsureKassaOwner.php` | Вход по токену, права владельца |
-| `tests/Feature/Kassa/` | Тесты: API (`KassaApiTest`), магазины (`KassaMultiStoreTest`), прогнозы (`KassaForecastTest`), офлайн-чеки (`KassaOfflineSyncTest`) |
-| `public/kassa/` | Клиент: `index.html`, `styles.css`, `app.js`, офлайн-оболочка `sw.js`, манифест и иконки |
+| `wrangler.toml` | Воркер `kassa` и демо `kassa-demo` (`--env demo`): базы D1, адреса, лимиты, ночное обновление демо |
+| `worker/src/index.js` | Точка входа: адреса страницы и API, разбор запроса, заголовки безопасности, клиент из `worker/public`, cron демо |
+| `worker/src/api.js` | Маршруты и обработчики API; порядок проверок: вход (401) → лимит (429) → запись (404) → права (403) |
+| `worker/src/auth.js` | PIN (PBKDF2), токены (sha256), блокировка после 5 неверных PIN, роли |
+| `worker/src/bcrypt.js` | Проверка bcrypt-хэшей PIN из базы Laravel (после входа — PBKDF2) |
+| `worker/src/kassa.js` | Продажа, офлайн-чек (`syncOffline` — правило конфликтов), возврат, приход, инвентаризация, товары, EAN-13 |
+| `worker/src/reports.js` | Сводки, отчёты, журнал, статистика сотрудников, прогнозы |
+| `worker/src/presenter.js` | JSON для клиента |
+| `worker/src/db.js` | D1: атомарные пакеты, сверка счётчиков магазина, повтор при гонке |
+| `worker/src/clock.js` | Время магазина, «сегодня», недели и месяцы |
+| `worker/src/validate.js`, `util.js` | Проверка входных данных и тексты ошибок; ответы и ошибки |
+| `worker/src/demo.js` | Демо-магазины (только `kassa-demo`) |
+| `worker/migrations/` | Схема D1 (`wrangler d1 migrations apply`) |
+| `worker/scripts/migrate-to-d1.mjs` | Перенос данных из SQLite Laravel или выгрузки D1 |
+| `worker/test/` | Тесты: приёмка (`acceptance`), демо-воркер (`demo`), правила кассы (`rules`) |
+| `worker/public/` | Клиент: `index.html`, `styles.css`, `app.js`, офлайн-оболочка `sw.js`, манифест и иконки |
 | `mobile/android`, `mobile/ios` | Приложения-обёртки (Kotlin WebView, Swift WKWebView), сборка — `docs/kassa-mobile.md` |
+
+Laravel-часть репозитория кассу больше не обслуживает. Ресторан (`docs/restaurant.md`) по-прежнему использует модели
+`app/Models/Kassa` и таблицы `kassa_*` в своей базе Laravel. Из API `/api/kassa` в Laravel остались только мастер
+первого запуска и магазины владельца (`setup`, `stores`, `stores/{id}/switch`) для приложений ресторана.

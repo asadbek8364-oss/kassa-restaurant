@@ -15,7 +15,7 @@ android {
         versionName = "1.0"
 
         // Адрес кассы. Если сервер переедет — поменяйте здесь и соберите приложение заново.
-        buildConfigField("String", "KASSA_URL", "\"https://ablazov.duckdns.org/kassa/\"")
+        buildConfigField("String", "KASSA_URL", "\"https://ablazov.org/projects/kassa/\"")
     }
 
     buildFeatures {

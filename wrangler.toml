@@ -5,6 +5,7 @@
 # Секреты — только через `wrangler secret put` (в этом файле их нет):
 #   KASSA_SETUP_CODE — установочный код мастера первого запуска (на рабочем сервере без кода мастер закрыт).
 # Схема базы: `wrangler d1 migrations apply kassa --remote` (папка worker/migrations).
+# Выкладка, перенос прежней базы, откат и правила прокси ablazov.org — docs/kassa-sklad.md.
 
 name = "kassa"
 main = "worker/src/index.js"
@@ -12,7 +13,7 @@ compatibility_date = "2026-11-20"
 workers_dev = true
 
 [assets]
-directory = "./public/kassa"
+directory = "./worker/public"
 binding = "ASSETS"
 run_worker_first = true
 html_handling = "none"
@@ -59,7 +60,7 @@ name = "kassa-demo"
 workers_dev = true
 
 [env.demo.assets]
-directory = "./public/kassa"
+directory = "./worker/public"
 binding = "ASSETS"
 run_worker_first = true
 html_handling = "none"
@@ -68,7 +69,7 @@ not_found_handling = "none"
 [[env.demo.d1_databases]]
 binding = "DB"
 database_name = "kassa-demo"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "e6ba3f37-e938-4518-9e22-902291bc97b7"
 migrations_dir = "worker/migrations"
 
 [env.demo.vars]
