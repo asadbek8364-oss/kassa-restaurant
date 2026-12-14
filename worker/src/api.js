@@ -130,6 +130,8 @@ async function setup(ctx, req) {
     ]);
     owner = await ctx.db.first('SELECT * FROM kassa_employees WHERE uuid = ?', uuid);
     if (!owner) throw new HttpError(409, 'Касса уже настроена — войдите по PIN');
+    // Как Employee::create() без 'active' в Laravel: в ответе active = null (значение по умолчанию — только в базе).
+    owner = { ...owner, active: null };
   }
   return session(ctx, owner, await firstStore(ctx), 201);
 }

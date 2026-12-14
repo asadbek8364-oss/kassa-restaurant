@@ -14,7 +14,7 @@ export function store(s) {
 }
 
 export function employee(e) {
-  return e ? { id: e.id, name: e.name, role: e.role, phone: e.phone ?? null, active: bool(e.active) } : null;
+  return e ? { id: e.id, name: e.name, role: e.role, phone: e.phone ?? null, active: e.active == null ? null : bool(e.active) } : null;
 }
 
 const who = (e) => (e ? { id: e.id, name: e.name } : null);
