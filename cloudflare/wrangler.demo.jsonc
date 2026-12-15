@@ -1,0 +1,22 @@
+// Демо ресторана: https://ablazov.org/projects/demo/restaurant — своя база restaurant-demo, боевые данные не трогает.
+// PIN демо: админ 1111, официант 2222, кухня (повар) 3333, кассир 4444. Демо-данные воркер создаёт сам
+// при первом запросе и пересоздаёт, когда демо простаивает 30 минут. Секреты демо не нужны.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restaurant-demo",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant-demo", "database_id": "db925463-9a13-4de7-8729-64c317f27c55" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "local",
+    "DEMO": "1",
+    "BASE_PATH": "/projects/demo/restaurant",
+    "KASSA_TZ": "Asia/Tashkent"
+  },
+  "observability": { "enabled": true }
+}

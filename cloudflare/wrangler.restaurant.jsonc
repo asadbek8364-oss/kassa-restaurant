@@ -1,0 +1,24 @@
+// Основное приложение ресторана: https://ablazov.org/projects/restaurant/ (/admin/ /waiter/ /kitchen/ /cashier/)
+// Секреты — только через wrangler secret, не здесь:
+//   npx wrangler secret put INSTALL_SECRET -c wrangler.restaurant.jsonc   (код мастера установки)
+//   npx wrangler secret put SYNC_TOKEN -c wrangler.restaurant.jsonc       (тот же токен, что у restaurant-online)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restaurant",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant", "database_id": "0bec90ef-1260-494a-a2a1-21a1cd69c091" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "local",
+    "BASE_PATH": "/projects/restaurant",
+    "KASSA_TZ": "Asia/Tashkent"
+  },
+  // синхронизация с restaurant-online: 03:40 по Ташкенту (22:40 UTC), в остальные часы — повтор только после сбоя
+  "triggers": { "crons": ["40 * * * *"] },
+  "observability": { "enabled": true }
+}

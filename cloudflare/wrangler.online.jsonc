@@ -1,0 +1,20 @@
+// Sync-база ресторана: https://ablazov.org/database/restaurant/ — только API /api/restaurant/sync/* и JSON-статус в корне.
+// Токен — только секрет (тот же, что у воркера restaurant):
+//   npx wrangler secret put SYNC_TOKEN -c wrangler.online.jsonc
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "restaurant-online",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant-online", "database_id": "9a36b508-9791-4a4b-be33-692b7ca96214" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "online",
+    "BASE_PATH": "/database/restaurant",
+    "KASSA_TZ": "Asia/Tashkent"
+  },
+  "observability": { "enabled": true }
+}
