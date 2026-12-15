@@ -4,7 +4,7 @@
   "description": "Серверная часть «Кассы и склада» на Cloudflare Workers + D1 (wrangler.toml — в корне репозитория)",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "scripts": {
     "dev": "wrangler dev --config ../wrangler.toml",

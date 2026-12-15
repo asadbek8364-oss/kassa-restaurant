@@ -33,6 +33,10 @@
 | `/projects/demo/kassa/:path*` | `https://kassa-demo.<поддомен>.workers.dev/projects/demo/kassa/:path*` |
 | `/projects/demo/kassa-api/:path*` | `https://kassa-demo.<поддомен>.workers.dev/projects/demo/kassa-api/:path*` |
 
+В `destination` путь тот же, что в `source`: воркер отвечает только под своими префиксами, и правило, которое
+отрезает префикс (`…workers.dev/:path*`), даст 404. Как у рабочей версии, для корня страницы можно держать отдельное
+правило (`/projects/demo/kassa/` → `…/projects/demo/kassa/`).
+
 Правило `/projects/demo/kassa-api` добавляется вместе с новым демо: API демо лежит вне папки страницы, потому что
 офлайн-оболочка `sw.js` сохраняет в кэш всё, что запрашивается внутри неё. Адрес API демо воркер подставляет
 в страницу демо (`window.KASSA_API`) путём без домена, поэтому он совпадает с адресом страницы.
@@ -41,7 +45,7 @@
 
 ## Развёртывание (Cloudflare Workers + D1)
 
-Нужен Node.js 20+ и вход в Cloudflare: `npx wrangler login` или переменная `CLOUDFLARE_API_TOKEN` с правами
+Нужен Node.js 22.13+ (скрипту переноса нужен встроенный `node:sqlite`) и вход в Cloudflare: `npx wrangler login` или переменная `CLOUDFLARE_API_TOKEN` с правами
 Workers Scripts: Edit и D1: Edit. Команды выполняются из папки `worker/`, конфиг — `wrangler.toml` в корне.
 
 ```bash
@@ -111,7 +115,14 @@ npx wrangler d1 export kassa --remote --output ~/kassa-$(date +%F).sql -c ../wra
 
 Сейчас в D1 `kassa` лежат данные прежнего воркера в его схеме. Перенос на месте занимает один файл SQL: удаляются
 старые таблицы кассы, создаётся схема `worker/migrations` (миграция отмечается в `d1_migrations`) и вставляются
-данные. Сразу после него выкладывается новый воркер, потому что старый с новой схемой не работает.
+данные. Сразу после него включается новый воркер, потому что старый с новой схемой не работает. Поэтому новая версия
+воркера загружается заранее, без трафика: если загрузка не пройдёт, база ещё не тронута.
+
+0. Загрузите новую версию воркера, не включая её (запомните `Worker Version ID` из вывода):
+
+   ```bash
+   npx wrangler versions upload -c ../wrangler.toml
+   ```
 
 1. Запомните закладку Time Travel «до переноса» (строка `bookmark`):
 
@@ -129,10 +140,10 @@ npx wrangler d1 export kassa --remote --output ~/kassa-$(date +%F).sql -c ../wra
    node scripts/migrate-to-d1.mjs --from ~/kassa-before.sql --out ~/kassa-migrate.sql --replace-schema
    ```
 
-3. Выполните перенос и сразу выложите воркер:
+3. Выполните перенос и сразу включите новую версию (вместо `<id>` — `Worker Version ID` из шага 0):
 
    ```bash
-   npx wrangler d1 execute kassa --remote --file ~/kassa-migrate.sql -y -c ../wrangler.toml && npx wrangler deploy -c ../wrangler.toml
+   npx wrangler d1 execute kassa --remote --file ~/kassa-migrate.sql -y -c ../wrangler.toml && npx wrangler versions deploy <id>@100% -y -c ../wrangler.toml
    ```
 
 4. Проверьте:
