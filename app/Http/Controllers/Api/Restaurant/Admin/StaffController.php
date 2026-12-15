@@ -61,7 +61,7 @@ class StaffController extends RestaurantController
     private function editable(Employee $employee): void
     {
         if ($employee->isOwner()) {
-            throw ValidationException::withMessages(['employee_id' => 'Владельца меняют в кассе: Ещё → Сотрудники']);
+            throw ValidationException::withMessages(['employee_id' => 'Владелец общий для всех ресторанов — здесь его не меняют']);
         }
     }
 

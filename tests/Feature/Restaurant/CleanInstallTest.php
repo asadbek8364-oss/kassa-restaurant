@@ -56,8 +56,9 @@ class CleanInstallTest extends TestCase
         $this->assertSame([], $options->json('employees'));
         $this->getJson('/api/restaurant/options?app=cashier')->assertOk()->assertJsonPath('needs_setup', true);
 
-        // демо через мастер или API недоступно
-        $this->postJson('/api/kassa/setup', ['demo' => true])->assertNotFound();
+        // демо через мастер или API недоступно: флага демо у мастера нет, без названия и PIN он ничего не создаёт
+        $this->postJson('/api/kassa/setup', ['demo' => true])->assertUnprocessable();
+        $this->assertSame(0, Employee::withoutGlobalScopes()->count());
         $this->assertSame(0, Dish::withoutGlobalScopes()->count());
 
         // мастер: ресторан и владелец; меню, столики и сотрудников создаёт владелец

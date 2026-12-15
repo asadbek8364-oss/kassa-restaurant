@@ -17,12 +17,12 @@
   const SEEN = 'restoran-demo:seen';
   const MIN = 60000;
   const HOUR = 3600000;
-  const URLS = { admin: 'admin.html', waiter: 'waiter.html', cashier: 'cashier.html', kitchen: 'kitchen.html', kassa: 'https://asadbek8364-oss.github.io/kassa-demo/', launcher: 'index.html' };
+  const URLS = { admin: 'admin.html', waiter: 'waiter.html', cashier: 'cashier.html', kitchen: 'kitchen.html', launcher: 'index.html' };
   const PINS = { admin: '1111', waiter: '2222', cook: '3333', cashier: '4444' };
   const HINT = 'Демо: администратор — PIN 1111, официант — 2222, повар — 3333, кассир — 4444';
   const ROLE_NAMES = { owner: 'Владелец', admin: 'Администратор', waiter: 'Официант', cashier: 'Кассир', cook: 'Повар', seller: 'Продавец' };
-  const ACCESS = { admin: ['owner', 'admin'], waiter: ['owner', 'admin', 'waiter'], cashier: ['owner', 'admin', 'cashier'], kitchen: ['owner', 'admin', 'cook'], kassa: ['owner', 'admin', 'seller'] };
-  const APP_NAMES = { admin: 'админка ресторана', waiter: 'приложение официанта', cashier: 'приложение кассира', kitchen: 'экран кухни', kassa: 'касса и склад' };
+  const ACCESS = { admin: ['owner', 'admin'], waiter: ['owner', 'admin', 'waiter'], cashier: ['owner', 'admin', 'cashier'], kitchen: ['owner', 'admin', 'cook'] };
+  const APP_NAMES = { admin: 'админка ресторана', waiter: 'приложение официанта', cashier: 'приложение кассира', kitchen: 'экран кухни' };
   const APPS = ['admin', 'waiter', 'cashier', 'kitchen'];
   const HOME_ROLE = { admin: 'admin', waiter: 'waiter', cashier: 'cashier', kitchen: 'cook' };
   const STATUS_NAMES = { new: 'Новый', cooking: 'Готовится', ready: 'Готов', served: 'Подан', paid: 'Оплачен', cancelled: 'Отменён' };
@@ -33,7 +33,7 @@
   const FINAL = ['paid', 'cancelled'];
   const ON_BOARD = ['new', 'cooking', 'ready'];
   const STAFF_ROLES = ['admin', 'waiter', 'cashier', 'cook'];
-  const home = (role) => (role === 'owner' || role === 'admin' ? 'admin' : role === 'waiter' ? 'waiter' : role === 'cashier' ? 'cashier' : role === 'cook' ? 'kitchen' : 'kassa');
+  const home = (role) => (role === 'waiter' ? 'waiter' : role === 'cashier' ? 'cashier' : role === 'cook' ? 'kitchen' : 'admin');
 
   // ---------------------------------------------------------------- время и форматы
   const now = () => Date.now();
@@ -583,7 +583,7 @@
     if (pendingTerm(s, o, except)) invalid('terminal', 'Идёт оплата на терминале — дождитесь результата или отмените её на экране оплаты');
   }
   function changeable(s, o) {
-    if (isPaid(o)) invalid('order', 'Заказ №' + o.number + ' уже оплачен — отменить нельзя. Возврат денег оформляет администратор в «Кассе и складе»');
+    if (isPaid(o)) invalid('order', 'Заказ №' + o.number + ' уже оплачен — отменить нельзя. Возврат денег оформляет администратор');
     noTerminal(s, o);
   }
   // сумма к оплате; у заказа столика ничего не должно готовиться
@@ -1085,7 +1085,7 @@
     },
     saveStaff(s, c) {
       const current = c.params[0] ? s.staff.find((e) => e.id === Number(c.params[0])) || fail(404, 'Не найдено') : null;
-      if (current && current.role === 'owner') invalid('employee_id', 'Владельца меняют в кассе: Ещё → Сотрудники');
+      if (current && current.role === 'owner') invalid('employee_id', 'Владелец общий для всех ресторанов — здесь его не меняют');
       const name = text(c.body, 'name', 'имя', 60, true);
       const role = c.body.role;
       if (!STAFF_ROLES.includes(role)) invalid('role', role ? 'Недопустимое значение поля «роль»' : 'Заполните поле «роль»');
@@ -1100,7 +1100,7 @@
     },
     toggleStaff(s, c) {
       const e = s.staff.find((x) => x.id === Number(c.params[0])) || fail(404, 'Не найдено');
-      if (e.role === 'owner') invalid('employee_id', 'Владельца меняют в кассе: Ещё → Сотрудники');
+      if (e.role === 'owner') invalid('employee_id', 'Владелец общий для всех ресторанов — здесь его не меняют');
       if (e.id === c.me.id) invalid('employee_id', 'Нельзя отключить самого себя');
       e.active = !e.active;
       if (!e.active) Object.keys(s.tokens).forEach((t) => { if (s.tokens[t] === e.id) delete s.tokens[t]; });
@@ -1231,7 +1231,7 @@
     logout(s, c) { delete s.tokens[c.token]; return { ok: true }; },
     me(s, c) {
       const e = c.me;
-      const apps = APPS.concat('kassa').filter((a) => ACCESS[a].includes(e.role)).map((a) => ({ app: a, url: URLS[a], name: APP_NAMES[a] }));
+      const apps = APPS.filter((a) => ACCESS[a].includes(e.role)).map((a) => ({ app: a, url: URLS[a], name: APP_NAMES[a] }));
       const sync = syncSummary(s);
       return {
         employee: staffOut(e), store: storeOut(s), stores: [storeOut(s)], apps, mode: 'local', mode_name: 'Локальный сервер ресторана (демо)',
@@ -1316,7 +1316,7 @@
     await new Promise((resolve) => setTimeout(resolve, 30));
     const u = new URL(url, location.href);
     if (u.pathname.indexOf('/api/kassa/') !== -1) {
-      return { status: 404, data: { message: 'В демо-версии «Касса и склад» — отдельная демонстрация: ' + URLS.kassa } };
+      return { status: 404, data: { message: 'В демо-версии это действие недоступно' } };
     }
     const m = /\/api\/restaurant\/(.+)$/.exec(u.pathname);
     let route = null;

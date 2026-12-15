@@ -110,13 +110,13 @@ class AuthController extends RestaurantController
         return response()->json(['ok' => true]);
     }
 
-    /** Кто вошёл, ресторан, режим сервера, что ему доступно — при старте приложения. */
+    /** Кто вошёл, ресторан, режим сервера, какие приложения ресторана ему доступны — при старте приложения. */
     public function whoami(Request $request, SyncStatus $sync): JsonResponse
     {
         $me = $this->me($request);
         $store = Store::current();
         $settings = Settings::current();
-        $apps = array_values(array_filter([...Apps::RESTAURANT, 'kassa'], fn ($a) => Apps::allows($a, $me->role)));
+        $apps = array_values(array_filter(Apps::RESTAURANT, fn ($a) => Apps::allows($a, $me->role)));
 
         return response()->json([
             'employee' => Presenter::staff($me),

@@ -54,10 +54,8 @@ class CashierTest extends TestCase
         $this->getJson('/api/restaurant/kitchen/board')->assertForbidden()->assertJsonPath('home', '/cashier');
         $this->getJson('/api/restaurant/admin/dashboard')->assertForbidden()->assertJsonPath('home', '/cashier');
         $this->postJson('/api/restaurant/admin/staff', ['name' => 'Я', 'role' => 'admin', 'pin' => '7391'])->assertForbidden();
-        // розничная касса и склад — не для кассира ресторана
-        $this->getJson('/api/kassa/bootstrap')->assertForbidden()->assertJsonPath('home', '/cashier');
-        $this->postJson('/api/kassa/login', ['employee_id' => $this->cashier->id, 'pin' => '4862'])
-            ->assertUnprocessable()->assertJsonPath('errors.employee_id.0', 'Ваш интерфейс — приложение кассира: /cashier');
+        // рестораны владельца (то, что осталось в Laravel от API кассы) — не для кассира ресторана
+        $this->postJson('/api/kassa/stores', ['name' => 'Мой'])->assertForbidden()->assertJsonPath('home', '/cashier');
 
         // официант и повар в приложение кассира не попадают, администратор — да
         $this->actAs($this->waiter);

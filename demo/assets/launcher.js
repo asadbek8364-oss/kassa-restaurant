@@ -141,11 +141,6 @@
               <button class="ln-toggle" role="switch" aria-checked="${q.offline}" aria-label="Сбой связи с онлайн-сервером" data-act="syncToggle"></button></div>
           </article>
           <article class="ln-card">
-            <div class="ln-card-h"><img src="assets/icons/admin.svg" alt=""><div><h3>Склад, приход, прогнозы</h3><small>«Касса и склад» — отдельная демо-версия</small></div></div>
-            <p>Ресторан ведёт склад продуктов в существующей «Кассе и складе»: приход, инвентаризация, прогнозы остатков. Оплаченные заказы попадают в продажи кассы.</p>
-            <div class="ln-card-a"><a class="ln-btn" href="${esc(D.urls.kassa)}" target="_blank" rel="noopener">Открыть демо кассы</a></div>
-          </article>
-          <article class="ln-card">
             <div class="ln-card-h"><img src="assets/icons/waiter.svg" alt=""><div><h3>Начать заново</h3><small>Свежие демо-данные</small></div></div>
             <p>Вернуть ресторан к исходному состоянию: удаляются ваши заказы, правки меню и входы на этом устройстве.</p>
             <div class="ln-card-a"><button class="ln-btn" data-act="reset">Начать демо заново</button></div>

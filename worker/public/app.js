@@ -1,6 +1,6 @@
 /*
  * «Касса и склад» — касса и складской учёт для магазинов аксессуаров для телефонов.
- * Данные и все расчёты — на сервере (Laravel, /api/kassa): остатки, суммы чеков, сдача,
+ * Данные и все расчёты — на сервере (Cloudflare Worker + D1, /api/kassa): остатки, суммы чеков, сдача,
  * возвраты, отчёты, прогнозы и журнал. Сотрудник входит по PIN; владелец переключается между магазинами.
  * На устройстве хранятся черновики (по магазину), копия каталога для работы без связи
  * и очередь чеков, пробитых без связи: они уходят на сервер сами, повтор не создаёт дублей (client_uuid).
@@ -2384,18 +2384,34 @@
   function empTile(e) {
     return html`<button class="emp-tile${U.pin.pick === e.id ? ' on' : ''}" data-act="pinPick" data-id="${e.id}"><span class="avatar lg ${e.role}">${initials(e.name)}</span><span class="emp-name">${e.name}</span><span class="emp-role">${ROLES[e.role]}</span></button>`;
   }
+  // PIN вводится системной клавиатурой устройства (цифровой): под точками — настоящее поле ввода.
+  const pinDots = (pin) => Array.from({ length: Math.max(4, pin.length) }, (_, i) => html`<i class="${i < pin.length ? 'on' : ''}"></i>`);
   function pinPad() {
     const st = U.pin;
-    const n = Math.max(4, st.pin.length);
     return html`<div class="pin">
-      <div class="pin-dots" id="pin-dots" aria-label="Введено цифр: ${st.pin.length}">${Array.from({ length: n }, (_, i) => html`<i class="${i < st.pin.length ? 'on' : ''}"></i>`)}</div>
-      <p class="err center" role="alert">${st.err || ''}</p>
-      <div class="pin-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => html`<button data-act="pinKey" data-v="${d}">${d}</button>`)}<button data-act="pinKey" data-v="back" aria-label="Стереть">${ic('backspace')}</button><button data-act="pinKey" data-v="0">0</button><button class="pin-ok${U.busy ? ' busy' : ''}" data-act="pinSubmit" aria-label="Войти"${raw(st.pin.length < 4 || U.busy ? ' disabled' : '')}>${ic('check')}</button></div>
+      <label class="pin-field" for="pin-input">
+        <span class="pin-dots" id="pin-dots" aria-hidden="true">${pinDots(st.pin)}</span>
+        <input class="pin-input" id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="PIN, от 4 до 6 цифр" value="${st.pin}" data-in="pinInput" data-enter="pinEnter"${raw(U.busy ? ' disabled' : '')}>
+      </label>
+      <p class="err center" id="pin-err" role="alert">${st.err || ''}</p>
+      <button class="btn btn-primary pin-ok${U.busy ? ' busy' : ''}" id="pin-ok" data-act="pinSubmit"${raw(st.pin.length < 4 || U.busy ? ' disabled' : '')}>${ic('check')}Войти</button>
     </div>`;
   }
   function refreshPin() {
     document.querySelectorAll('.emp-tile').forEach((t) => t.classList.toggle('on', Number(t.dataset.id) === U.pin.pick));
     setHTML($('#pin-area'), U.pin.pick ? pinPad() : '');
+  }
+  /** Точки, ошибка и кнопка — без перерисовки поля, чтобы системная клавиатура не закрывалась. */
+  function pinUpdate() {
+    const st = U.pin;
+    setHTML($('#pin-dots'), pinDots(st.pin));
+    setHTML($('#pin-err'), st.err || '');
+    const ok = $('#pin-ok');
+    if (ok) ok.disabled = st.pin.length < 4 || U.busy;
+  }
+  function focusPin() {
+    const el = $('#pin-input');
+    if (el && !el.disabled) el.focus({ preventScroll: true });
   }
   async function pinSubmit() {
     const st = U.pin;
@@ -2419,12 +2435,14 @@
       st.err = e.message;
       refreshPin();
       shake($('#pin-dots'));
+      focusPin();
     }
   }
   function openSwitch(pick) {
     U.pin = { pick: pick || null, pin: '', err: '' };
     openSheet(html`${sheetHead('Кто на кассе?', 'Выберите сотрудника и введите его PIN')}
       <div class="sheet-body"><div class="emp-grid">${D.employees.filter((e) => e.active).map(empTile)}</div><div id="pin-area">${U.pin.pick ? pinPad() : ''}</div></div>`);
+    if (U.pin.pick) focusPin();
   }
   async function startSession() {
     cache.clear();
@@ -2708,17 +2726,9 @@
     pinPick(el) {
       U.pin = { pick: Number(el.dataset.id), pin: '', err: '' };
       refreshPin();
+      focusPin(); // в обработчике нажатия — так телефон сразу открывает цифровую клавиатуру
       const area = $('#pin-area');
       if (area && area.scrollIntoView) area.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
-    },
-    pinKey(el) {
-      const st = U.pin;
-      if (U.busy) return;
-      const v = el.dataset.v;
-      if (v === 'back') st.pin = st.pin.slice(0, -1);
-      else if (st.pin.length < 6) st.pin += v;
-      st.err = '';
-      refreshPin();
     },
     pinSubmit,
     setupDemo(el) {
@@ -3084,6 +3094,13 @@
 
   let jTimer = 0;
   const IN = {
+    pinInput(el) {
+      const v = el.value.replace(/\D/g, '').slice(0, 6);
+      if (el.value !== v) el.value = v;
+      U.pin.pin = v;
+      U.pin.err = '';
+      pinUpdate();
+    },
     saleQ(el) {
       U.saleQ = el.value;
       if (isWide()) setHTML($('#sale-grid'), saleGrid());
@@ -3179,6 +3196,9 @@
     else onMiss(code);
   }
   const ENTER = {
+    pinEnter() {
+      pinSubmit();
+    },
     saleEnter(el) {
       enterCode(el, (p) => {
         const r = addToCart(p.id);
@@ -3331,11 +3351,20 @@
         else closeSheet();
         return;
       }
-      // PIN с клавиатуры, когда открыта панель ввода
+      // PIN с клавиатуры компьютера, даже если поле ввода PIN не в фокусе
       const typing = e.target.closest && e.target.closest('input, textarea, select');
-      if (!typing && $('#pin-area .pin') && $('#dialog').hidden) {
-        if (/^\d$/.test(e.key)) { e.preventDefault(); ACT.pinKey({ dataset: { v: e.key } }); return; }
-        if (e.key === 'Backspace') { e.preventDefault(); ACT.pinKey({ dataset: { v: 'back' } }); return; }
+      if (!typing && $('#pin-input') && $('#dialog').hidden) {
+        if (/^\d$/.test(e.key) || e.key === 'Backspace') {
+          e.preventDefault();
+          if (U.busy) return;
+          const st = U.pin;
+          st.pin = e.key === 'Backspace' ? st.pin.slice(0, -1) : (st.pin + e.key).slice(0, 6);
+          st.err = '';
+          $('#pin-input').value = st.pin;
+          pinUpdate();
+          focusPin();
+          return;
+        }
         if (e.key === 'Enter') { e.preventDefault(); pinSubmit(); return; }
       }
       if (e.key === 'Enter' && !e.isComposing) {

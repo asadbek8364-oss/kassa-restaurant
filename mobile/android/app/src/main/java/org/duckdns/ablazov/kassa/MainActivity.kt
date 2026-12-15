@@ -307,7 +307,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** window.KassaAndroid — мост для страницы кассы (см. NATIVE в public/kassa/app.js). */
+    /** window.KassaAndroid — мост для страницы кассы (см. NATIVE в worker/public/app.js). */
     private inner class Bridge {
         @JavascriptInterface
         fun platform(): String = "android"

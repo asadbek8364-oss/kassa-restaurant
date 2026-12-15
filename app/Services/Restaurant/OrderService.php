@@ -574,7 +574,7 @@ class OrderService
     private function ensureChangeable(Order $order): void
     {
         if ($order->isPaid()) {
-            $this->fail('order', 'Заказ №'.$order->number.' уже оплачен — отменить нельзя. Возврат денег оформляет администратор в «Кассе и складе»');
+            $this->fail('order', 'Заказ №'.$order->number.' уже оплачен — отменить нельзя. Возврат денег оформляет администратор');
         }
         $this->ensureNoTerminal($order);
     }

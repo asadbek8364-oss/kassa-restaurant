@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * «Касса и склад» (public/kassa) — отдельный учёт магазина аксессуаров.
+ * «Касса и склад» (клиент и сервер — worker/, база — Cloudflare D1) — отдельный учёт магазина аксессуаров.
  * Деньги храним целыми суммами (узбекский сум без тийинов).
  */
 return new class extends Migration

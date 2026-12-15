@@ -20,7 +20,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     /// Адрес кассы из Info.plist (ключ KassaURL); домен должен совпадать с WKAppBoundDomains.
     private let home: URL = {
         let value = Bundle.main.object(forInfoDictionaryKey: "KassaURL") as? String
-        return URL(string: value ?? "") ?? URL(string: "https://ablazov.duckdns.org/kassa/")!
+        return URL(string: value ?? "") ?? URL(string: "https://ablazov.org/projects/kassa/")!
     }()
 
     override func loadView() {
@@ -197,7 +197,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         present(alert, animated: true)
     }
 
-    // MARK: - WKScriptMessageHandler — мост для страницы (см. NATIVE в public/kassa/app.js)
+    // MARK: - WKScriptMessageHandler — мост для страницы (см. NATIVE в worker/public/app.js)
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,

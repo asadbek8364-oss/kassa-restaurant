@@ -25,10 +25,10 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>KassaURL</key>
-	<string>https://ablazov.duckdns.org/kassa/</string>
+	<string>https://ablazov.org/projects/kassa/</string>
 	<key>WKAppBoundDomains</key>
 	<array>
-		<string>ablazov.duckdns.org</string>
+		<string>ablazov.org</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Камера нужна, чтобы сканировать штрих-коды товаров.</string>

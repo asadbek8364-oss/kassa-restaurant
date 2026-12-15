@@ -1,0 +1,108 @@
+# «Касса и склад» на Cloudflare Workers + D1.
+# Рабочая версия: https://ablazov.org/projects/kassa/ (API — https://ablazov.org/api/kassa).
+# Демо (отдельный воркер и своя база): `wrangler deploy --env demo` → https://ablazov.org/projects/demo/kassa/
+#
+# Секреты — только через `wrangler secret put` (в этом файле их нет):
+#   KASSA_SETUP_CODE — установочный код мастера первого запуска (на рабочем сервере без кода мастер закрыт).
+# Схема базы: `wrangler d1 migrations apply kassa --remote` (папка worker/migrations).
+# Выкладка, перенос прежней базы, откат и правила прокси ablazov.org — docs/kassa-sklad.md.
+
+name = "kassa"
+main = "worker/src/index.js"
+compatibility_date = "2026-11-20"
+workers_dev = true
+
+[assets]
+directory = "./worker/public"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kassa"
+database_id = "f7fc2c91-3efa-435a-8004-c7dca5cc04e5"
+migrations_dir = "worker/migrations"
+
+[vars]
+APP_ENV = "production"
+KASSA_TIMEZONE = "Asia/Tashkent"
+KASSA_TOKEN_TTL_DAYS = "30"
+KASSA_BASE = "/projects/kassa"
+KASSA_API_BASE = "/api/kassa"
+
+# Лимиты запросов как в Laravel (AppServiceProvider): по IP, для API — по входу.
+[[ratelimits]]
+name = "LIMIT_PUBLIC"
+namespace_id = "1101"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_SETUP"
+namespace_id = "1102"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_LOGIN"
+namespace_id = "1103"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_API"
+namespace_id = "1104"
+simple = { limit = 300, period = 60 }
+
+# ------------------------------------------------------------------ демо
+
+[env.demo]
+name = "kassa-demo"
+workers_dev = true
+
+[env.demo.assets]
+directory = "./worker/public"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
+
+[[env.demo.d1_databases]]
+binding = "DB"
+database_name = "kassa-demo"
+database_id = "e6ba3f37-e938-4518-9e22-902291bc97b7"
+migrations_dir = "worker/migrations"
+
+[env.demo.vars]
+APP_ENV = "demo"
+KASSA_DEMO_ENABLED = "true"
+KASSA_TIMEZONE = "Asia/Tashkent"
+KASSA_TOKEN_TTL_DAYS = "30"
+KASSA_BASE = "/projects/demo/kassa"
+KASSA_API_BASE = "/projects/demo/kassa-api"
+# Клиент демо ходит в API демо (window.KASSA_API подставляется в index.html), приложение демо — отдельное PWA.
+KASSA_INJECT_API = "true"
+KASSA_APP_ID = "/projects/demo/kassa/"
+
+# Каждую ночь в 02:17 по Ташкенту — свежие демо-магазины.
+[env.demo.triggers]
+crons = ["17 21 * * *"]
+
+[[env.demo.ratelimits]]
+name = "LIMIT_PUBLIC"
+namespace_id = "2101"
+simple = { limit = 60, period = 60 }
+
+[[env.demo.ratelimits]]
+name = "LIMIT_SETUP"
+namespace_id = "2102"
+simple = { limit = 5, period = 60 }
+
+[[env.demo.ratelimits]]
+name = "LIMIT_LOGIN"
+namespace_id = "2103"
+simple = { limit = 30, period = 60 }
+
+[[env.demo.ratelimits]]
+name = "LIMIT_API"
+namespace_id = "2104"
+simple = { limit = 300, period = 60 }

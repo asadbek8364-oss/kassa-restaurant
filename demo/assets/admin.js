@@ -1,6 +1,6 @@
 /*
  * Админка ресторана: главная, меню и стоп-лист, столики, сотрудники и PIN, заказы (с отметками «готовится /
- * готово / подано», повторной печатью кухонного чека и оплатами через терминал), отчёты, склад (касса),
+ * готово / подано», повторной печатью кухонного чека и оплатами через терминал), отчёты,
  * настройки — параметры ресторана, принтер кухни, платёжный терминал кассы, режим сервера и синхронизация.
  */
 'use strict';
@@ -14,12 +14,11 @@
     staff: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20c-.4-2.7-1.8-4.4-3.8-5.1"/>',
     orders: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
     reports: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-    stock: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m12 12 8-4.5M12 12v9M12 12 4 7.5"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
   };
   const SECTIONS = [
     ['home', 'Главная'], ['menu', 'Меню'], ['tables', 'Столики'], ['staff', 'Сотрудники'],
-    ['orders', 'Заказы'], ['reports', 'Отчёты'], ['stock', 'Склад'], ['settings', 'Настройки'],
+    ['orders', 'Заказы'], ['reports', 'Отчёты'], ['settings', 'Настройки'],
   ];
   const svg = (name) => raw('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>');
   const PAY = { cash: 'Наличные', card: 'Карта' };
@@ -62,7 +61,7 @@
     R.set(R.$('#eyebrow'), R.me.store.name);
     R.set(R.$('#top-actions'), '');
     R.set(R.$('#view'), html`<div class="empty">Загрузка…</div>`);
-    ({ home, menu, tables, staff, orders, reports, stock, settings })[A.section]();
+    ({ home, menu, tables, staff, orders, reports, settings })[A.section]();
     R.$('#view').focus({ preventScroll: true });
     R.enter(R.$('#view'));
   }
@@ -210,12 +209,12 @@
     if (!d) return;
     A.data.staff = d.staff;
     actions(html`<button class="btn btn-primary" data-act="editStaff">+ Сотрудник</button>`);
-    const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen', seller: '/kassa/' }; // адрес приложения роли (подпись)
+    const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen' }; // адрес приложения роли (подпись)
     view(html`<section class="card"><div class="card-h"><h2>Команда</h2><span class="sub">Вход по PIN: роль определяет, какое приложение откроется</span></div>
       <div class="list">${d.staff.map((e) => html`<div class="list-row${e.active ? '' : ' off'}">
         <span class="avatar sm ${e.role}">${R.initials(e.name)}</span>
         <div class="grow"><div class="t">${e.name}${e.active ? '' : html` <span class="pill">отключён</span>`}${e.global ? html` <span class="pill violet">все рестораны</span>` : ''}</div>
-          <div class="s">${e.role_name} · ${home[e.role] || ''}${e.phone ? ' · ' + e.phone : ''}</div></div>
+          <div class="s">${[e.role_name, home[e.role], e.phone].filter(Boolean).join(' · ')}</div></div>
         ${e.global ? '' : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
           ${e.id === R.me.employee.id ? '' : html`<button class="btn btn-sm${e.active ? '' : ' btn-soft'}" data-act="toggleStaff" data-id="${e.id}">${e.active ? 'Отключить' : 'Вернуть'}</button>`}`}
       </div>`)}</div></section>`);
@@ -329,15 +328,6 @@
           ${d.by_payment.map((p) => html`<div class="list-row"><div class="grow"><div class="t">${PAY[p.payment]}</div><div class="s">${p.orders} ${R.plural(p.orders, 'заказ', 'заказа', 'заказов')}</div>
             <div class="meter"><i style="width:${d.summary.revenue ? Math.round((p.revenue / d.summary.revenue) * 100) : 0}%"></i></div></div><b class="nowrap">${R.money(p.revenue)}</b></div>`)}</section>
       </div>`);
-  }
-
-  // ---------------------------------------------------------------- Склад
-  function stock() {
-    view(html`<section class="card" style="max-width:720px"><div class="card-h"><h2>Склад продуктов</h2></div>
-      <p>Склад, приход от поставщиков, инвентаризация и прогнозы остатков ведутся в приложении «Касса и склад» — с тем же PIN.</p>
-      <p class="sub">Оплаченные заказы ресторана попадают в продажи кассы: их видно в отчётах и журнале кассы. Приход, инвентаризации и остатки уходят на онлайн-сервер при синхронизации.</p>
-      <a class="btn btn-primary btn-lg" href="${R.urls.kassa}"${raw(R.demo ? ' target="_blank" rel="noopener"' : '')}>Открыть «Кассу и склад»</a>
-      ${R.demo ? html`<p class="sub" style="margin-top:12px">В демо-версии «Касса и склад» — отдельная демонстрация с магазином аксессуаров.</p>` : ''}</section>`);
   }
 
   // ---------------------------------------------------------------- Настройки
@@ -605,12 +595,12 @@
     },
     openApps() {
       R.modal(html`<h2>Приложения ресторана</h2><p class="sub">Каждое ставится на устройство отдельно: откройте адрес и выберите «Установить» или «На экран Домой».</p>
-        <div class="list">${[['waiter', 'Официант', 'телефон или планшет официанта'], ['cashier', 'Кассир', 'планшет или компьютер на кассе: навынос и оплата'], ['kitchen', 'Кухня', 'настенный монитор на кухне, только просмотр'], ['admin', 'Админка', 'этот экран'], ['kassa', 'Касса и склад', 'склад, приход, инвентаризация, прогнозы']].map(([a, n, s]) => html`<a class="list-row" href="${R.urls[a]}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${n}</div><div class="s">${new URL(R.urls[a], location.href).href} · ${s}</div></div></a>`)}</div>`);
+        <div class="list">${[['waiter', 'Официант', 'телефон или планшет официанта'], ['cashier', 'Кассир', 'планшет или компьютер на кассе: навынос и оплата'], ['kitchen', 'Кухня', 'настенный монитор на кухне, только просмотр'], ['admin', 'Админка', 'этот экран']].map(([a, n, s]) => html`<a class="list-row" href="${R.urls[a]}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${n}</div><div class="s">${new URL(R.urls[a], location.href).href} · ${s}</div></div></a>`)}</div>`);
     },
     async switchStore(el) {
       if (el.value === 'new') {
         el.value = String(R.me.store.id);
-        R.modal(html`<h2>Новый ресторан</h2><p class="sub">Своё меню, столики, сотрудники, заказы и склад. На онлайн-сервере для каждого ресторана выпускается свой sync-токен.</p>
+        R.modal(html`<h2>Новый ресторан</h2><p class="sub">Своё меню, столики, сотрудники и заказы. На онлайн-сервере для каждого ресторана выпускается свой sync-токен.</p>
           <form data-submit="createStore"><div class="field"><label for="n-name">Название</label><input class="input" id="n-name" name="name" required maxlength="60" autofocus></div>
           <div class="field"><label for="n-addr">Адрес</label><input class="input" id="n-addr" name="address" maxlength="120"></div>
           <div class="form-actions"><button type="button" class="btn" data-act="modalClose">Отмена</button><button class="btn btn-primary">Создать</button></div></form>`);
