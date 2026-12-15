@@ -1,0 +1,19 @@
+{
+  "name": "restaurant-cloudflare",
+  "private": true,
+  "description": "Серверная часть ресторана на Cloudflare Workers + D1: restaurant (приложение), restaurant-online (sync-база), restaurant-demo (демо)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "dev": "wrangler dev -c wrangler.restaurant.jsonc",
+    "deploy:restaurant": "wrangler deploy -c wrangler.restaurant.jsonc",
+    "deploy:online": "wrangler deploy -c wrangler.online.jsonc",
+    "deploy:demo": "wrangler deploy -c wrangler.demo.jsonc",
+    "schema:restaurant": "wrangler d1 execute restaurant --remote --file=schema.sql -c wrangler.restaurant.jsonc",
+    "schema:online": "wrangler d1 execute restaurant-online --remote --file=schema.sql -c wrangler.online.jsonc",
+    "schema:demo": "wrangler d1 execute restaurant-demo --remote --file=schema.sql -c wrangler.demo.jsonc"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}

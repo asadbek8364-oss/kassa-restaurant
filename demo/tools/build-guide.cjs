@@ -35,7 +35,7 @@ const shot = (page, name, opts = {}) => page.screenshot(Object.assign({ path: pa
 
 async function pin(page, who, code) {
   await page.locator('.staff-tile', { hasText: who }).click();
-  for (const d of code) await page.locator(`.pin-pad button[data-key="${d}"]`).click();
+  await page.locator('#login-pin').fill(code);
 }
 
 async function screenshots(base, browser) {
@@ -59,7 +59,7 @@ async function screenshots(base, browser) {
   const login = await fresh.newPage();
   await login.goto(base + '/waiter.html');
   await login.locator('.staff-tile', { hasText: 'Азиз' }).click();
-  for (const d of '22') await login.locator(`.pin-pad button[data-key="${d}"]`).click();
+  await login.locator('#login-pin').fill('22');
   await shot(login, 'login');
   await fresh.close();
 
