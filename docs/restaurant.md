@@ -15,6 +15,10 @@
 Варианты развёртывания из одной ветки — [чистая установка](#21-чистая-установка) (пусто, первый запуск через
 мастер) и [демонстрационная](#22-демонстрационная-установка) (данные только из `restaurant:demo`).
 
+Серверную часть можно запустить и без своего сервера — на Cloudflare Workers с базами D1
+([раздел 9](#9-cloudflare-workers--d1)): те же API, интерфейсы и данные, приложения открываются под префиксом пути
+(`https://ablazov.org/projects/restaurant/waiter/` и т. д.).
+
 Один магазин кассы (`kassa_stores`) — один ресторан. Все данные хранят `store_id`, рестораны изолированы
 (глобальный scope `StoreScope`), владелец может вести несколько ресторанов и переключаться между ними.
 
@@ -62,6 +66,8 @@
 
 Вход — существующий PIN кассы (`kassa_employees`, хеш PIN, 5 неверных попыток → блок на 15 минут, токен на устройстве).
 Роль определяет интерфейс: если повар ввёл PIN на планшете официанта, его перенаправит на `/kitchen`, кассира — на `/cashier`.
+PIN вводят в обычное поле (`type=password`, `inputmode=numeric`): на телефоне и планшете открывается системная цифровая
+клавиатура устройства, на компьютере PIN набирают с клавиатуры, Enter — «Войти». Нарисованной цифровой панели нет.
 
 | Роль | `/admin` | `/waiter` | `/cashier` | `/kitchen` | `/kassa/` |
 |---|:-:|:-:|:-:|:-:|:-:|
@@ -545,10 +551,12 @@ GitHub Pages workflow'ом `.github/workflows/demo-pages.yml`, подробно�
 
 ```bash
 php artisan restaurant:demo-site
-node demo/tools/build-guide.cjs   # скриншоты guide/*.jpg и restaurant-guide.pdf (нужен Playwright с Chromium)
+php artisan restaurant:worker-site   # страницы Cloudflare-версии: cloudflare/public (раздел 9)
+node demo/tools/build-guide.cjs      # скриншоты guide/*.jpg и restaurant-guide.pdf (нужен Playwright с Chromium)
 ```
 
-`DemoSiteTest` падает, если `demo/` отстал от `public/restaurant` и шаблонов страниц.
+`DemoSiteTest` падает, если `demo/` отстал от `public/restaurant` и шаблонов страниц, `WorkerSiteTest` — если отстал
+`cloudflare/public`.
 
 ---
 
@@ -582,6 +590,7 @@ node demo/tools/build-guide.cjs   # скриншоты guide/*.jpg и restaurant
 
 ```bash
 php artisan test --filter=Restaurant
+cd cloudflare && npm install && npm test   # Cloudflare-версия (раздел 9)
 ```
 
 `tests/Feature/Restaurant/`: жизненный цикл заказа и отметки статусов без экрана кухни (`OrderLifecycleTest`), дозаказ
@@ -589,9 +598,16 @@ php artisan test --filter=Restaurant
 заказы навынос — оплата заранее и при выдаче, «Выдан» (`TakeawayTest`), оплата через терминал — эмулятор (успех, отказ,
 отмена не закрывают заказ раньше времени) и сетевой драйвер с фейковым транспортом (`TerminalPaymentTest`), админка
 и отчёты (`AdminTest`), очередь печати с фейковым принтером (`PrintQueueTest`), синхронизация (`SyncTest`), чистая
-установка без демо-данных (`CleanInstallTest`), демо-данные (`DemoTest`) и сборка демо-версии в браузере (`DemoSiteTest`).
+установка без демо-данных (`CleanInstallTest`), демо-данные (`DemoTest`), сборка демо-версии в браузере (`DemoSiteTest`)
+и страниц Cloudflare-версии (`WorkerSiteTest`).
 В `SyncTest` онлайн-сервер — то же приложение на второй базе SQLite в памяти в режиме `online`: запросы локального
 сервера идут через настоящие маршруты и middleware sync-токена.
+
+`cloudflare/test/workers.test.mjs` поднимает три воркера через `wrangler dev` на локальном workerd с локальными базами D1
+и тестовыми секретами: страницы, PWA и заголовки безопасности; установка с кодом из секрета и PIN только хешем; полный
+цикл «заказ → готово → оплата → чек № 1001, следующий № 1002»; sync-воркер отвечает только на API по токену и JSON-статус;
+синхронизация меню, заказов и чеков без дублей при повторе; cron; перезапуск без потери данных; демо с PIN 1111–4444.
+Аккаунт Cloudflare для этого не нужен.
 
 ---
 
@@ -617,3 +633,108 @@ php artisan test --filter=Restaurant
 - **Онлайн-сервер не принимает заказы.** Кухня одна, кухонных станций нет. Навынос, оплаченный заранее, уходит на
   онлайн-сервер после выдачи (заказ закрыт), его продажа — при ближайшей синхронизации.
 - Отчёты считаются в часовом поясе ресторана (`KASSA_TIMEZONE`) по дате оплаты.
+- **Облачная версия (Cloudflare Workers)** — без сетевой печати ESC/POS и без настоящего терминала, sync-воркер ведёт
+  один ресторан (раздел 9.5).
+
+---
+
+## 9. Cloudflare Workers + D1
+
+Серверная часть ресторана без своего сервера: три воркера Cloudflare из одного кода `cloudflare/src/worker.js`, у каждого
+своя база D1. Маршруты `/api/restaurant/*` (и те маршруты `/api/kassa/*`, которыми пользуются приложения), формат
+ответов, сообщения об ошибках и правила заказа, оплаты, отчётов и синхронизации — те же, что у Laravel, поэтому
+интерфейсы `public/restaurant/*` работают без правок. Совпадение проверялось прогоном одних и тех же сценариев API на
+обоих серверах.
+
+### 9.1. Три воркера
+
+| Воркер | Адрес | База D1 | Назначение |
+|---|---|---|---|
+| `restaurant` | `https://ablazov.org/projects/restaurant/` — `admin/`, `waiter/`, `kitchen/`, `cashier/` | `restaurant` | рабочий сервер ресторана (`DEPLOY_MODE=local`): четыре приложения и их API, синхронизация по расписанию |
+| `restaurant-online` | `https://ablazov.org/database/restaurant/` | `restaurant-online` | sync-база (`DEPLOY_MODE=online`): только `/api/restaurant/sync/*` по токену и JSON-статус в корне, интерфейса нет |
+| `restaurant-demo` | `https://ablazov.org/projects/demo/restaurant` | `restaurant-demo` | демо (`DEMO=1`): своя база, PIN 1111 / 2222 / 3333 / 4444, боевые данные не затрагивает |
+
+Настройки — `cloudflare/wrangler.{restaurant,online,demo}.jsonc`: имя воркера, база `DB`, `BASE_PATH` (префикс пути),
+`DEPLOY_MODE`, `KASSA_TZ` (часовой пояс отчётов и расписания, `Asia/Tashkent`), у `restaurant` — cron синхронизации.
+Воркер сам снимает свой `BASE_PATH`, поэтому прокси на ablazov.org передаёт путь без изменений
+(`/projects/restaurant/waiter/` → тот же путь на воркере); на своём адресе `*.workers.dev` воркер работает и от корня.
+На всех ответах всех трёх воркеров — заголовки безопасности: `Content-Security-Policy`, `Strict-Transport-Security`,
+`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`.
+
+Страницы приложений (`cloudflare/public/`) собирает `php artisan restaurant:worker-site` из тех же Blade-шаблонов и файлов
+`public/restaurant/*`, что у Laravel; манифест и service worker генерирует сам воркер, версия ресурсов — в
+`cloudflare/src/site-version.js`. Руками `cloudflare/public` не правят: `WorkerSiteTest` падает, если папка отстала.
+Схема базы — `cloudflare/schema.sql`, одна на три базы; повторное применение безопасно: таблицы и индексы создаются,
+только если их ещё нет, данные не трогаются.
+
+### 9.2. Данные
+
+- Всё состояние — в D1: ресторан и установка (название, владелец), меню, столики, сотрудники, заказы, чеки, журнал
+  синхронизации. Перезапуск или новая выкладка воркера ничего не теряет.
+- PIN хранится только хешем (PBKDF2-SHA256, 100 000 итераций, своя соль у каждого PIN), токены входа — SHA-256.
+- Оплаченный заказ пишет чек в `kassa_sales`, как в Laravel. Номера чеков и заказов берутся из счётчиков магазина
+  (`kassa_stores.next_sale_no`, `next_order_no`), поэтому при переносе базы нумерация продолжается; в новой базе первый
+  чек — № 1001.
+- Демо-база заполняется сама при первом обращении к API и пересоздаётся при первом обращении после 30 минут без
+  активности.
+
+### 9.3. Секреты
+
+Секреты задаются только командой `wrangler secret put`: в коде, `wrangler.*.jsonc` и базе их нет.
+
+| Секрет | Воркеры | Назначение |
+|---|---|---|
+| `INSTALL_SECRET` | `restaurant` | код установки для мастера первого запуска (как `KASSA_SETUP_CODE` у Laravel); пока секрета нет, мастер закрыт |
+| `SYNC_TOKEN` | `restaurant` и `restaurant-online`, одно значение | токен синхронизации: основной воркер отправляет его (`Authorization: Bearer`), sync-воркер принимает только его |
+
+В админке основного воркера (Настройки → «Сервер и синхронизация») сохраняется только адрес sync-воркера (`sync_url`).
+Поле токена воркер не принимает и подсказывает `wrangler secret put SYNC_TOKEN`, а при сохранении адреса стирает
+`sync_token`, если он остался в базе от прежней версии. Для `wrangler dev` секреты кладут в `cloudflare/.dev.vars`
+(файл в `.gitignore`).
+
+### 9.4. Синхронизация
+
+Обмен — как в [разделе 3](#3-синхронизация-и-sync-токен) (формат v2): вверх уходят закрытые заказы, чеки и документы
+кассы, снимок склада; вниз приходят меню, столики, сотрудники и настройки. Повторная отправка дублей не создаёт: записи
+принимаются по `uuid`, уже известные пропускаются. Основной воркер синхронизируется по cron `40 * * * *`: раз в день
+в 03:40 по `KASSA_TZ` и каждый час, если прошлая попытка не удалась; плюс кнопка «Синхронизировать сейчас» в админке.
+Sync-воркер ведёт один ресторан — у него один токен.
+
+`GET https://ablazov.org/database/restaurant/` — JSON-статус: `service`, `mode`, `status`, `format`, `database`,
+`sync_token` (`configured` / `missing`), `server_time`; если база недоступна — 503. Остальные адреса, кроме корня и
+`/api/restaurant/sync/*`, отвечают 404.
+
+### 9.5. Чего нет в облаке
+
+- **Сетевой печати ESC/POS:** у облака нет доступа к принтеру в сети ресторана. Работает печать из браузера экрана
+  кухни ([раздел 4.2](#42-печать-из-браузера-запасной-вариант)); сетевой принтер в настройках не сохраняется, админка
+  объясняет почему.
+- **Настоящего платёжного терминала:** только тестовый режим — эмулятор ([раздел 1.8](#18-платёжный-терминал-кассы)).
+- **Интерфейса у sync-воркера:** только API синхронизации и статус.
+
+### 9.6. Проверка и выкладка
+
+Проверка на своей машине, без аккаунта Cloudflare:
+
+```bash
+php artisan restaurant:worker-site          # после правок в public/restaurant или шаблонах страниц
+cd cloudflare && npm install && npm test    # три воркера на локальном workerd с локальными D1 и тестовыми секретами
+```
+
+Выкладка — из папки `cloudflare/`, с API-токеном Cloudflare (права на Workers Scripts и D1):
+
+```bash
+npx wrangler d1 execute restaurant --remote --file=schema.sql -c wrangler.restaurant.jsonc
+npx wrangler d1 execute restaurant-online --remote --file=schema.sql -c wrangler.online.jsonc
+npx wrangler d1 execute restaurant-demo --remote --file=schema.sql -c wrangler.demo.jsonc
+npx wrangler secret put INSTALL_SECRET -c wrangler.restaurant.jsonc
+npx wrangler secret put SYNC_TOKEN -c wrangler.restaurant.jsonc
+npx wrangler secret put SYNC_TOKEN -c wrangler.online.jsonc
+npx wrangler deploy -c wrangler.restaurant.jsonc
+npx wrangler deploy -c wrangler.online.jsonc
+npx wrangler deploy -c wrangler.demo.jsonc
+```
+
+`wrangler secret put` спрашивает значение в терминале — в историю команд и в репозиторий оно не попадает. После выкладки
+`https://ablazov.org/database/restaurant/` показывает `"sync_token": "configured"`; в админке основного воркера — адрес
+`https://ablazov.org/database/restaurant` → «Сохранить» → «Проверить связь» → «Синхронизировать сейчас».
