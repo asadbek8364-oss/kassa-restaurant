@@ -7,17 +7,26 @@
  *
  * Демо-версия (demo/): если перед этим файлом подключён эмулятор сервера (window.RESTAURANT_DEMO),
  * запросы идут в него, а не на сервер, адреса приложений и ресурсов — относительные.
+ *
+ * Cloudflare-версия (cloudflare/) живёт под префиксом пути (/projects/restaurant/admin/): префикс выводится
+ * из адреса страницы и добавляется к API и ссылкам; у Laravel-версии (/admin) префикса нет.
  */
 'use strict';
 (function () {
   const R = (window.R = {});
   R.app = document.body.dataset.app;
-  const API = '/api/restaurant';
+  R.demo = window.RESTAURANT_DEMO || null;
+  const PREFIX = (() => {
+    const i = R.demo ? -1 : location.pathname.indexOf('/' + R.app + '/');
+    return i > 0 ? location.pathname.slice(0, i) : '';
+  })();
+  const API = PREFIX + '/api/restaurant';
   const KEY = 'restoran:';
   R.me = null;
-  R.demo = window.RESTAURANT_DEMO || null;
-  R.urls = Object.assign({ admin: '/admin', waiter: '/waiter', cashier: '/cashier', kitchen: '/kitchen', kassa: '/kassa/' }, R.demo ? R.demo.urls : {});
-  R.assets = R.demo ? R.demo.assets : '/restaurant/';
+  const appUrl = (a) => (PREFIX ? PREFIX + '/' + a + '/' : '/' + a);
+  R.urls = Object.assign({ admin: appUrl('admin'), waiter: appUrl('waiter'), cashier: appUrl('cashier'), kitchen: appUrl('kitchen'), kassa: PREFIX.replace(/\/[^/]*$/, '') + '/kassa/' }, R.demo ? R.demo.urls : {});
+  // ресурсы — рядом с этим файлом: /restaurant/ у Laravel, …/assets/ у Cloudflare-версии
+  R.assets = R.demo ? R.demo.assets : (document.currentScript ? new URL('.', document.currentScript.src).pathname : '/restaurant/');
 
   // ---------------------------------------------------------------- хранилище устройства
   R.local = {
@@ -170,7 +179,7 @@
     let status;
     let data;
     try {
-      ({ status, data } = await send(method, (opts.base || API) + path, body, token, opts.timeout));
+      ({ status, data } = await send(method, (opts.base ? PREFIX + opts.base : API) + path, body, token, opts.timeout));
     } catch (e) {
       setOnline(false);
       throw new ApiError('Нет связи с сервером ресторана — проверьте Wi-Fi', 0);
@@ -353,12 +362,12 @@
   // ---------------------------------------------------------------- PWA
   R.registerSW = () => {
     if (!R.demo && 'serviceWorker' in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register('/' + R.app + '/sw.js', { scope: '/' + R.app }).catch(() => { /* без офлайн-оболочки */ });
+      navigator.serviceWorker.register(PREFIX + '/' + R.app + '/sw.js', { scope: PREFIX + '/' + R.app }).catch(() => { /* без офлайн-оболочки */ });
     }
   };
 
   // ---------------------------------------------------------------- вход по PIN
-  const L = { options: null, pick: null, pin: '', error: '', storeId: R.local.get('store'), onReady: null, setup: false };
+  const L = { options: null, pick: null, error: '', storeId: R.local.get('store'), onReady: null, setup: false };
   const APP_TITLE = { admin: 'Админка ресторана', waiter: 'Официант', cashier: 'Кассир', kitchen: 'Кухня' };
 
   R.showLogin = (message) => {
@@ -366,7 +375,6 @@
     const shell = R.$('#shell');
     if (shell) shell.hidden = true;
     R.closeModal();
-    L.pin = '';
     L.pick = null;
     L.error = message || '';
     R.$('#login').hidden = false;
@@ -404,14 +412,17 @@
       ${staff.length ? R.html`<div class="staff-grid">${staff.map((e) => R.html`<button class="staff-tile${e.id === L.pick ? ' on' : ''}" data-act="loginPick" data-id="${e.id}">
           <span class="avatar ${e.role}">${R.initials(e.name)}</span><span>${e.name}</span><span class="role">${e.role_name}</span></button>`)}</div>`
         : R.html`<div class="card empty">В этом ресторане нет сотрудников с доступом к этому приложению.<br>Администратор добавляет их в админке: /admin → Сотрудники.</div>`}
-      ${picked ? R.html`<div class="pin-box card"><div><b>${picked.name}</b> — введите PIN</div>
-        <div class="pin-dots">${[0, 1, 2, 3, 4, 5].slice(0, Math.max(4, L.pin.length)).map((i) => R.html`<i class="${i < L.pin.length ? 'on' : ''}"></i>`)}</div>
-        <div class="pin-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'].map((d) => R.html`<button data-act="pinKey" data-key="${d}" aria-label="${d === '⌫' ? 'Стереть' : d === 'C' ? 'Очистить' : d}">${d}</button>`)}</div>
-        <button class="btn btn-primary btn-block btn-lg" style="margin-top:12px" data-act="pinSubmit"${R.raw(L.pin.length < 4 ? ' disabled' : '')}>Войти</button>
-        <div class="pin-error">${L.error}</div></div>` : (L.error ? R.html`<div class="pin-error" style="text-align:center">${L.error}</div>` : '')}
+      ${picked ? R.html`<form class="pin-box card" data-submit="pinSubmit" autocomplete="off" novalidate>
+        <label for="login-pin"><b>${picked.name}</b> — введите PIN</label>
+        <input class="input pin-input" id="login-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" enterkeyhint="go" aria-describedby="login-pin-error">
+        <button class="btn btn-primary btn-block btn-lg" style="margin-top:12px">Войти</button>
+        <div class="pin-error" id="login-pin-error">${L.error}</div></form>` : (L.error ? R.html`<div class="pin-error" style="text-align:center">${L.error}</div>` : '')}
       ${o.demo_hint ? R.html`<div class="demo-hint">${o.demo_hint}</div>` : ''}
       <div class="login-foot">Приложения ресторана: <a href="${R.urls.admin}">админка</a> · <a href="${R.urls.waiter}">официант</a> · <a href="${R.urls.cashier}">кассир</a> · <a href="${R.urls.kitchen}">кухня</a>${R.demo ? R.html` · <a href="${R.demo.urls.launcher}" target="_top">лаунчер демо-версии</a>` : ''}</div>
     </div>`);
+    // PIN вводится системной клавиатурой устройства (на телефоне и планшете — цифровой): фокус сразу в поле
+    const pinInput = R.$('#login-pin');
+    if (pinInput) pinInput.focus();
   }
 
   function renderSetup(box, o) {
@@ -426,14 +437,14 @@
         <p class="sub">Создайте ресторан и владельца. Владелец входит по PIN и добавляет администраторов, официантов и поваров.</p></div>
       ${o.setup_ready ? R.html`<form data-submit="setup">
         ${o.setup_code_required ? R.html`<div class="field"><label for="su-code">Код установки</label><input class="input" id="su-code" name="setup_code" required autocomplete="off">
-          <span class="hint">Задан в KASSA_SETUP_CODE в файле .env на сервере</span></div>` : ''}
+          <span class="hint">${o.setup_code_hint || 'Задан в KASSA_SETUP_CODE в файле .env на сервере'}</span></div>` : ''}
         <div class="field"><label for="su-name">Название ресторана</label><input class="input" id="su-name" name="store_name" required maxlength="60" placeholder="Ресторан «Навруз»"></div>
         <div class="field"><label for="su-owner">Ваше имя</label><input class="input" id="su-owner" name="owner_name" required maxlength="60"></div>
         <div class="field"><label for="su-pin">PIN (4–6 цифр)</label><input class="input" id="su-pin" name="pin" required inputmode="numeric" pattern="\\d{4,6}" maxlength="6" autocomplete="off">
           <span class="hint">Простые PIN (1111, 1234, 2580…) не принимаются</span></div>
         <button class="btn btn-primary btn-block btn-lg">Создать ресторан</button>
         <div class="pin-error">${L.error}</div></form>`
-        : R.html`<p class="pin-error">Мастер установки закрыт: задайте KASSA_SETUP_CODE в файле .env на сервере.</p>`}
+        : R.html`<p class="pin-error">${o.setup_closed_hint || 'Мастер установки закрыт: задайте KASSA_SETUP_CODE в файле .env на сервере.'}</p>`}
     </div>`);
   }
 
@@ -455,23 +466,19 @@
 
   Object.assign(R.actions, {
     loginRetry: () => loadOptions(),
-    loginPick(el) { L.pick = Number(el.dataset.id); L.pin = ''; L.error = ''; renderLogin(); },
-    pinKey(el) {
-      const k = el.dataset.key;
-      if (k === 'C') L.pin = '';
-      else if (k === '⌫') L.pin = L.pin.slice(0, -1);
-      else if (L.pin.length < 6) L.pin += k;
-      L.error = '';
-      renderLogin();
-    },
-    async pinSubmit(el) {
-      await R.busy(el, async () => {
+    loginPick(el) { L.pick = Number(el.dataset.id); L.error = ''; renderLogin(); },
+    async pinSubmit(form) {
+      const pin = form.elements.pin.value.trim();
+      if (!/^\d{4,6}$/.test(pin)) {
+        R.$('#login-pin-error').textContent = 'PIN — от 4 до 6 цифр';
+        form.elements.pin.focus();
+        return;
+      }
+      await R.busy(R.$('button', form), async () => {
         try {
-          const res = await R.api('POST', '/login', { employee_id: L.pick, pin: L.pin, app: R.app, store_id: L.storeId }, { public: true, token: null });
-          L.pin = '';
+          const res = await R.api('POST', '/login', { employee_id: L.pick, pin, app: R.app, store_id: L.storeId }, { public: true, token: null });
           await finishLogin(res);
         } catch (e) {
-          L.pin = '';
           L.error = e.message;
           renderLogin();
         }
@@ -502,12 +509,11 @@
     const fn = R.actions[el.dataset.change];
     if (fn) fn(el, ev);
   });
-  // PIN с физической клавиатуры
+  // PIN с физической клавиатуры: цифра, набранная вне поля, попадает в поле PIN
   document.addEventListener('keydown', (ev) => {
-    if (R.$('#login').hidden || !L.pick || ev.target.closest('input, select, textarea')) return;
-    if (/^\d$/.test(ev.key) && L.pin.length < 6) { L.pin += ev.key; L.error = ''; renderLogin(); }
-    else if (ev.key === 'Backspace') { L.pin = L.pin.slice(0, -1); renderLogin(); }
-    else if (ev.key === 'Enter' && L.pin.length >= 4) { const b = R.$('[data-act=pinSubmit]'); if (b) b.click(); }
+    const pinInput = R.$('#login-pin');
+    if (!pinInput || R.$('#login').hidden || ev.target.closest('input, select, textarea')) return;
+    if (/^\d$/.test(ev.key)) pinInput.focus();
   });
 
   // ---------------------------------------------------------------- запуск приложения
