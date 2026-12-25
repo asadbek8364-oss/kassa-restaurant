@@ -2,11 +2,13 @@
 
 namespace Tests\Feature\Restaurant;
 
+use App\Models\Kassa\Employee;
 use App\Models\Kassa\Sale;
 use App\Models\Restaurant\Order;
 use App\Models\Restaurant\Settings;
 use App\Models\Restaurant\TerminalPayment;
 use App\Services\Restaurant\Terminal\FakeTerminalTransport;
+use App\Services\Restaurant\Terminal\TerminalService;
 use App\Services\Restaurant\Terminal\TerminalTransport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -199,6 +201,108 @@ class TerminalPaymentTest extends TestCase
         $this->travel(config('restaurant.terminal.wait_seconds') + 5)->seconds();
         $this->getJson("/api/restaurant/cashier/terminal/{$waiting['id']}")->assertJsonPath('payment.status', 'error');
         $this->assertSame(0, Sale::count());
+        $this->assertTrue(Order::find($order['id'])->isOpen());
+    }
+
+    /** Настоящий терминал, по заказу ждёт оплата. */
+    private function waitingPayment(): array
+    {
+        $this->terminalSettings(['terminal_enabled' => true, 'terminal_test' => false, 'terminal_host' => '192.168.1.60', 'terminal_port' => 8888]);
+        $order = $this->readyOrder();
+        $this->terminal->reply(['status' => 'pending']);
+        $payment = TerminalPayment::findOrFail($this->start($order)['id']);
+        $this->terminal->replies = [];
+
+        return [$order, $payment];
+    }
+
+    public function test_late_cancel_or_error_never_overwrites_an_approved_payment(): void
+    {
+        $approved = ['status' => 'approved', 'rrn' => '431209876543', 'card' => '•••• 1234'];
+        $late = [
+            'отмена' => ['cancel', fn () => $this->terminal->replies = [['status' => 'cancelled']]],
+            'отмена без ответа' => ['cancel', fn () => $this->terminal->failWith = 'Терминал не ответил'],
+            'отказ' => ['refresh', fn () => $this->terminal->replies = [['status' => 'declined']]],
+            'ещё ждём' => ['refresh', fn () => $this->terminal->replies = [['status' => 'pending', 'message' => 'Ждём карту']]],
+            'опрос без ответа' => ['refresh', fn () => $this->terminal->failWith = 'Терминал не ответил'],
+        ];
+        $sales = 0;
+        foreach ($late as $name => [$action, $reply]) {
+            [$order, $payment] = $this->waitingPayment();
+            // пока один запрос ждёт терминал, опрос с соседнего экрана получает «оплачено» и закрывает заказ
+            $this->terminal->meanwhile = function () use ($payment, $approved, $reply) {
+                $this->terminal->replies = [$approved];
+                app(TerminalService::class)->refresh($payment->fresh());
+                $reply();
+            };
+            $result = app(TerminalService::class)->{$action}($payment);
+
+            $this->assertSame(['approved', '431209876543', 0], [$result->status, $result->reference, $result->errors], $name);
+            $this->assertSame('paid', Order::find($order['id'])->status, $name);
+            $this->assertSame(++$sales, Sale::count(), $name);
+            $this->terminal->failWith = null;
+            $this->terminal->replies = [];
+        }
+    }
+
+    public function test_approval_after_an_error_still_closes_the_order(): void
+    {
+        [$order, $payment] = $this->waitingPayment();
+        // опрос в пути, кассир отменяет, терминал на отмену не отвечает — «ошибка»; затем опрос приносит «оплачено»
+        $this->terminal->meanwhile = function () use ($payment) {
+            $this->terminal->failWith = 'Терминал не ответил';
+            $this->assertSame('error', app(TerminalService::class)->cancel($payment->fresh())->status);
+            $this->terminal->failWith = null;
+            $this->terminal->replies = [['status' => 'approved', 'rrn' => '431209876543']];
+        };
+        $result = app(TerminalService::class)->refresh($payment);
+
+        $this->assertSame(['approved', '431209876543'], [$result->status, $result->reference]);
+        $this->assertSame(['paid', 'card'], [Order::find($order['id'])->status, Order::find($order['id'])->payment]);
+        $this->assertSame(1, Sale::count());
+    }
+
+    public function test_approval_for_an_order_already_paid_in_cash_is_kept_for_the_administrator(): void
+    {
+        [$order, $payment] = $this->waitingPayment();
+        // то же, но кассир после ошибки успел принять наличные: второй продажи нет, а операция терминала не теряется
+        $this->terminal->meanwhile = function () use ($payment, $order) {
+            $this->terminal->failWith = 'Терминал не ответил';
+            app(TerminalService::class)->cancel($payment->fresh());
+            $this->terminal->failWith = null;
+            $this->postJson("/api/restaurant/cashier/orders/{$order['id']}/pay", ['payment' => 'cash', 'received' => 98000])->assertOk();
+            $this->terminal->replies = [['status' => 'approved', 'rrn' => '431209876543']];
+        };
+        $result = app(TerminalService::class)->refresh($payment);
+
+        $this->assertSame(['error', '431209876543'], [$result->status, $result->reference]);
+        $this->assertStringContainsString('Терминал подтвердил оплату, но заказ не закрыт: заказ №1 уже оплачен', $result->message);
+        $this->assertSame('cash', Sale::sole()->payment);
+    }
+
+    public function test_order_is_closed_even_if_the_employee_was_deleted_while_paying(): void
+    {
+        [$order, $payment] = $this->waitingPayment();
+        Employee::whereIn('id', [$this->waiter->id, $this->cashier->id])->delete();
+        $this->terminal->replies = [['status' => 'approved', 'rrn' => '431209876543']];
+        $result = app(TerminalService::class)->refresh($payment->fresh());
+
+        $this->assertSame(['approved', null], [$result->status, $result->employee_id]);
+        $closed = Order::find($order['id']);
+        $this->assertSame(['paid', null], [$closed->status, $closed->closed_by]);
+        $this->assertNull(Sale::sole()->employee_id);
+    }
+
+    public function test_server_errors_are_not_shown_to_the_cashier(): void
+    {
+        [$order, $payment] = $this->waitingPayment();
+        $this->terminal->replies = [['status' => 'approved', 'rrn' => '431209876543']];
+        Sale::creating(fn () => throw new \RuntimeException('SQLSTATE[HY000]: /var/www/secret.sqlite'));
+        $result = app(TerminalService::class)->refresh($payment);
+
+        $this->assertSame(['error', '431209876543'], [$result->status, $result->reference]);
+        $this->assertStringContainsString('ошибка сервера', $result->message);
+        $this->assertStringNotContainsString('SQLSTATE', $result->message);
         $this->assertTrue(Order::find($order['id'])->isOpen());
     }
 

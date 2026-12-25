@@ -520,6 +520,15 @@
     }
   }
   const manager = (e) => e.role === 'owner' || e.role === 'admin';
+  // входы: новый PIN, роль или отключение закрывают прежние входы сотрудника (кроме текущего); старые входы не копятся
+  const MAX_TOKENS = 40;
+  function issueToken(s, id) {
+    const token = randomToken();
+    s.tokens[token] = id;
+    Object.keys(s.tokens).slice(0, -MAX_TOKENS).forEach((t) => { delete s.tokens[t]; });
+    return token;
+  }
+  const dropTokens = (s, id, keep) => Object.keys(s.tokens).forEach((t) => { if (s.tokens[t] === id && t !== keep) delete s.tokens[t]; });
   const findOr404 = (list, id, message) => list.find((x) => x.id === Number(id) && !x.deleted) || fail(404, message || 'Не найдено');
   function openOrder(s, id) {
     const o = s.orders.find((x) => x.id === Number(id)) || fail(404, 'Заказ не найден');
@@ -527,6 +536,11 @@
     return o;
   }
   const markUnsynced = (row) => { row.unsynced = true; };
+  /** Владелец здесь не редактируется; другого администратора меняет только владелец, себя — сам. */
+  function staffEditable(c, e) {
+    if (e.role === 'owner') invalid('employee_id', 'Владельца меняют в кассе: Ещё → Сотрудники');
+    if (e.role === 'admin' && c.me.role !== 'owner' && e.id !== c.me.id) invalid('employee_id', 'Другого администратора может изменить только владелец');
+  }
 
   // ---------------------------------------------------------------- заказ (как OrderService.php)
   function lines(body) {
@@ -562,6 +576,7 @@
     if (i.status === to) return;
     const at = now();
     i.status = to;
+    if (to === 'new') { i.cooking = null; i.ready = null; }
     if (to === 'cooking') { i.cooking = i.cooking || at; i.ready = null; }
     if (to === 'ready') i.ready = at;
     if (to === 'served') i.served = at;
@@ -801,6 +816,8 @@
       const toKitchen = ON_BOARD.includes(item.status) ? [Object.assign({}, item)] : [];
       move(item, 'cancelled');
       refreshStatus(s, o);
+      // блюд не осталось — заказ отменяется, столик свободен
+      if (!active(itemsOf(s, o)).length) Object.assign(o, { status: 'cancelled', cancelled: now(), cancel_reason: reason, closed_by: c.me.id });
       printCancel(s, o, toKitchen, c.me, reason);
       return { order: orderOut(s, o) };
     },
@@ -975,6 +992,13 @@
 
   // ---------------------------------------------------------------- админка
   const today = () => dayStart(now());
+  // принтер и терминал — только в локальной сети ресторана (на сервере — NetGuard)
+  const checkDevice = (field, host) => {
+    const ip = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    const [a, b] = ip ? [Number(ip[1]), Number(ip[2])] : [];
+    if (ip && !(a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31))) invalid(field, 'Нужен адрес в локальной сети ресторана, например 192.168.1.50. Другие сети разрешает хозяин сервера: RESTAURANT_DEVICE_NETWORKS в .env');
+  };
+  const origin = (url) => { try { return new URL(url).origin; } catch (e) { return ''; } };
   const admin = {
     dashboard(s) {
       const open = s.orders.filter((o) => OPEN.includes(o.status)).sort(byId);
@@ -1085,25 +1109,27 @@
     },
     saveStaff(s, c) {
       const current = c.params[0] ? s.staff.find((e) => e.id === Number(c.params[0])) || fail(404, 'Не найдено') : null;
-      if (current && current.role === 'owner') invalid('employee_id', 'Владельца меняют в кассе: Ещё → Сотрудники');
+      if (current) staffEditable(c, current);
       const name = text(c.body, 'name', 'имя', 60, true);
       const role = c.body.role;
       if (!STAFF_ROLES.includes(role)) invalid('role', role ? 'Недопустимое значение поля «роль»' : 'Заполните поле «роль»');
       const phone = text(c.body, 'phone', 'телефон', 20, false);
       const pin = pinRule(c.body, !current);
       const row = current || { id: ++s.seq.emp, active: true };
+      const relogin = current && (pin || current.role !== role);
       Object.assign(row, { name, role, phone: phone === '+998' ? null : phone });
       if (pin) row.pin = pin;
+      if (relogin) dropTokens(s, row.id, c.token);
       markUnsynced(row);
       if (!current) { s.staff.push(row); c.status = 201; }
       return { employee: staffOut(row) };
     },
     toggleStaff(s, c) {
       const e = s.staff.find((x) => x.id === Number(c.params[0])) || fail(404, 'Не найдено');
-      if (e.role === 'owner') invalid('employee_id', 'Владельца меняют в кассе: Ещё → Сотрудники');
+      staffEditable(c, e);
       if (e.id === c.me.id) invalid('employee_id', 'Нельзя отключить самого себя');
       e.active = !e.active;
-      if (!e.active) Object.keys(s.tokens).forEach((t) => { if (s.tokens[t] === e.id) delete s.tokens[t]; });
+      if (!e.active) dropTokens(s, e.id);
       markUnsynced(e);
       return { employee: staffOut(e) };
     },
@@ -1124,6 +1150,7 @@
       if (host && !/^[A-Za-z0-9.\-:]+$/.test(host)) invalid('terminal_host', 'Недопустимое значение поля «адрес терминала»');
       const port = number(c.body, 'terminal_port', 'порт терминала', 1, 65535, false, null);
       if (enabled && !test && (!host || !port)) invalid('terminal_host', 'Укажите адрес и порт терминала в локальной сети, например 192.168.1.60 и 8888, или включите тестовый режим');
+      if (enabled && !test) checkDevice('terminal_host', host);
       if (!enabled && (s.payments || []).some((p) => p.status === 'pending')) invalid('terminal_enabled', 'Сейчас идёт оплата на терминале — дождитесь её окончания');
       Object.assign(s.settings, { terminal_enabled: enabled, terminal_test: test, terminal_host: host || null, terminal_port: port });
       return admin.settings(s);
@@ -1150,6 +1177,7 @@
       const host = str(c.body.printer_host);
       if (host && !/^[A-Za-z0-9.\-:]+$/.test(host)) invalid('printer_host', 'Недопустимое значение поля «IP-адрес принтера»');
       if (mode === 'network' && !host) invalid('printer_host', 'Укажите IP-адрес принтера, например 192.168.1.50');
+      if (mode === 'network') checkDevice('printer_host', host);
       const port = number(c.body, 'printer_port', 'порт принтера', 1, 65535, false, 9100);
       const codepage = c.body.printer_codepage;
       if (!['cp866', 'cp1251'].includes(codepage)) invalid('printer_codepage', 'Недопустимое значение поля «кодовая страница»');
@@ -1185,6 +1213,7 @@
       const token = str(c.body.token);
       if (token && token.length < 20) invalid('token', '«sync-токен»: минимум 20 символов');
       if (!token && !s.settings.sync_token) invalid('token', 'Введите sync-токен, выпущенный в онлайн-админке');
+      if (!token && origin(url) !== origin(s.settings.sync_url)) invalid('token', 'Адрес сервера изменился — введите sync-токен ещё раз: сохранённый на новый адрес не отправляется');
       s.settings.sync_url = url;
       if (token) s.settings.sync_token = true;
       return admin.sync(s);
@@ -1223,8 +1252,7 @@
       if (!APPS.includes(app)) invalid('app', 'Недопустимое значение поля «приложение»');
       const e = s.staff.find((x) => x.id === Number(c.body.employee_id) && x.active);
       if (!e || e.pin !== pin) invalid('pin', 'Неверный PIN');
-      const token = randomToken();
-      s.tokens[token] = e.id;
+      const token = issueToken(s, e.id);
       const to = ACCESS[app].includes(e.role) ? app : home(e.role);
       return { token, employee: staffOut(e), store: storeOut(s), app: to, home: URLS[to], redirect: to !== app };
     },
@@ -1369,8 +1397,7 @@
         if (e && e.active && ACCESS[app].includes(e.role)) return;
         const who = s.staff.find((x) => x.role === role && x.active);
         if (!who) return;
-        const fresh = randomToken();
-        s.tokens[fresh] = who.id;
+        const fresh = issueToken(s, who.id);
         try { localStorage.setItem('restoran:' + app + ':token', JSON.stringify(fresh)); } catch (err) { /* без автоматического входа */ }
         changed = true;
       });

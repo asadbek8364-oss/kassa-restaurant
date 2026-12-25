@@ -7,6 +7,7 @@ use App\Services\Restaurant\Printing\PrintQueue;
 use App\Services\Restaurant\Printing\TcpPrinterTransport;
 use App\Services\Restaurant\Terminal\TcpTerminalTransport;
 use App\Services\Restaurant\Terminal\TerminalTransport;
+use App\Support\Kassa\PinGuard;
 use App\Support\Kassa\StoreContext;
 use App\Support\ProductionSecurityBaseline;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -47,10 +48,11 @@ class AppServiceProvider extends ServiceProvider
         // на IP между всеми маршрутами, а телефоны магазина обычно выходят в сеть с одного IP.
         RateLimiter::for('kassa-public', fn (Request $request) => Limit::perMinute(60)->by('kassa-public|'.$request->ip()));
         RateLimiter::for('kassa-setup', fn (Request $request) => Limit::perMinute(5)->by('kassa-setup|'.$request->ip()));
-        RateLimiter::for('kassa-login', fn (Request $request) => Limit::perMinute(30)->by('kassa-login|'.$request->ip()));
+        RateLimiter::for('kassa-login', fn (Request $request) => Limit::perMinute(30)->by('kassa-login|'.PinGuard::caller($request)));
         RateLimiter::for('kassa-api', fn (Request $request) => Limit::perMinute(300)->by('kassa-api|'.sha1((string) ($request->bearerToken() ?: $request->ip()))));
-        // Ресторан: запросы локального сервера к онлайн-серверу (пачки синхронизации)
-        RateLimiter::for('restaurant-sync', fn (Request $request) => Limit::perMinute(120)->by('restaurant-sync|'.sha1((string) ($request->bearerToken() ?: $request->ip()))));
+        // Ресторан: запросы локального сервера к онлайн-серверу (пачки синхронизации). Считаем по адресу: токен ещё
+        // не проверен, и со случайным токеном в каждом запросе у счётчика по токену не было бы предела.
+        RateLimiter::for('restaurant-sync', fn (Request $request) => Limit::perMinute(120)->by('restaurant-sync|'.$request->ip()));
 
         // API documentation (Scramble) is public — open source project, docs should be viewable
         // by anyone. Protect via SCRAMBLE_DOCS_TOKEN env if desired (RestrictedDocsAccess).

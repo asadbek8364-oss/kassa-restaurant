@@ -7,13 +7,16 @@ use App\Models\Kassa\Employee;
 use App\Models\Kassa\Product;
 use App\Models\Kassa\Sale;
 use App\Models\Kassa\Store;
+use App\Models\Kassa\Token;
 use App\Rules\KassaPin;
 use App\Services\Kassa\KassaDemoService;
 use App\Support\Kassa\Clock;
+use App\Support\Kassa\PinGuard;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 class KassaApiTest extends TestCase
@@ -85,6 +88,76 @@ class KassaApiTest extends TestCase
         }
 
         $this->postJson('/api/kassa/login', ['employee_id' => $this->owner->id, 'pin' => '1111'])->assertStatus(429);
+    }
+
+    /** Вход с адреса $ip; $device — cookie устройства, которое сервер выдал при прошлом входе. */
+    private function loginFrom(string $ip, Employee $e, string $pin, string $device = '', string $app = 'kassa'): TestResponse
+    {
+        return $this->withCredentials()->withUnencryptedCookie(PinGuard::COOKIE, $device)->withServerVariables(['REMOTE_ADDR' => $ip])
+            ->postJson("/api/{$app}/login", ['employee_id' => $e->id, 'pin' => $pin, 'app' => 'admin']);
+    }
+
+    public function test_stranger_cannot_lock_an_employee_out(): void
+    {
+        // касса стоит в магазине, владелец на ней уже входил
+        $cookie = $this->loginFrom('10.0.0.5', $this->owner, '1111')->assertOk()->getCookie(PinGuard::COOKIE, false);
+        $this->assertTrue($cookie->isHttpOnly());
+        $device = $cookie->getValue();
+
+        // посторонний на том же адресе (общий Wi-Fi) закрывает вход только себе — сразу в кассе и в приложениях ресторана
+        for ($i = 0; $i < 5; $i++) {
+            $this->loginFrom('10.0.0.5', $this->owner, '000'.$i)->assertUnprocessable()->assertJsonPath('errors.pin.0', 'Неверный PIN');
+        }
+        $this->loginFrom('10.0.0.5', $this->owner, '1111')->assertStatus(429);
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', app: 'restaurant')->assertStatus(429);
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', str_repeat('x', 40))->assertStatus(429); // выдуманное устройство
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', $device)->assertOk();
+        $this->loginFrom('10.0.0.6', $this->owner, '1111')->assertOk();
+
+        // у знакомого устройства те же пять попыток
+        for ($i = 0; $i < 5; $i++) {
+            $this->loginFrom('10.0.0.5', $this->owner, '000'.$i, $device)->assertUnprocessable();
+        }
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', $device)->assertStatus(429);
+        $this->travel(16)->minutes();
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', $device)->assertOk();
+    }
+
+    public function test_guessing_from_many_addresses_hits_the_common_limit(): void
+    {
+        $mine = $this->loginFrom('10.0.0.5', $this->owner, '1111')->assertOk()->getCookie(PinGuard::COOKIE, false)->getValue();
+        $foreign = $this->loginFrom('10.0.0.7', $this->seller, '2222')->assertOk()->getCookie(PinGuard::COOKIE, false)->getValue();
+
+        for ($i = 0; $i < PinGuard::COMMON_ATTEMPTS; $i++) {
+            $this->loginFrom('10.0.1.'.intdiv($i, 3), $this->owner, '0000')->assertUnprocessable();
+        }
+        $this->loginFrom('10.0.2.1', $this->owner, '1111')->assertStatus(429);
+        // устройство другого сотрудника предела не обходит, своё — работает
+        $this->loginFrom('10.0.0.7', $this->owner, '1111', $foreign)->assertStatus(429);
+        $this->loginFrom('10.0.0.5', $this->owner, '1111', $mine)->assertOk();
+        $this->travel(61)->minutes();
+        $this->loginFrom('10.0.2.1', $this->owner, '1111')->assertOk();
+    }
+
+    public function test_new_pin_or_role_closes_previous_sessions(): void
+    {
+        $this->loginAs($this->seller, '2222');
+        $old = $this->defaultHeaders['Authorization'];
+        $this->loginAs($this->owner, '1111');
+
+        // телефон и имя сессию не трогают
+        $this->putJson('/api/kassa/employees/'.$this->seller->id, ['name' => 'Азиз Р.', 'role' => 'seller', 'phone' => '+998 90 123-45-67'])->assertOk();
+        $this->assertSame(1, $this->seller->tokens()->count());
+        $this->putJson('/api/kassa/employees/'.$this->seller->id, ['name' => 'Азиз Р.', 'role' => 'seller', 'pin' => '7391'])->assertOk();
+        $this->assertSame(0, $this->seller->tokens()->count());
+
+        // владелец сменил PIN себе: его вход остаётся, прочие его устройства закрыты
+        Token::issue($this->owner, Store::current());
+        $this->putJson('/api/kassa/employees/'.$this->owner->id, ['name' => $this->owner->name, 'role' => 'owner', 'pin' => '8264'])->assertOk();
+        $this->assertSame(1, $this->owner->tokens()->count());
+        $this->getJson('/api/kassa/ping')->assertOk();
+
+        $this->withHeader('Authorization', $old)->getJson('/api/kassa/ping')->assertUnauthorized();
     }
 
     public function test_regular_api_traffic_from_the_shop_does_not_block_login(): void

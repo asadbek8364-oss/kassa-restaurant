@@ -21,7 +21,10 @@ use Throwable;
  * через OrderService::pay) только когда терминал подтвердил оплату — approved. Отказ, отмена и ошибка оставляют
  * заказ открытым. Пока оплата ждёт терминал, заказ нельзя изменить, отменить или оплатить иначе.
  *
- * Запросы к терминалу идут вне транзакций базы: официанты и кухня не ждут, пока гость вводит PIN.
+ * Запросы к терминалу идут вне транзакций базы: официанты и кухня не ждут, пока гость вводит PIN. Поэтому ответы на
+ * параллельные запросы (опрос, отмена, второй экран) приходят в любом порядке: результат записывается под блокировкой
+ * и только пока оплата ждёт (whilePending) — «оплачено» нельзя затереть отменой или ошибкой. Наоборот можно: если
+ * терминал подтвердил оплату после «отменено» или «ошибка», деньги гостя списаны, и заказ закрывается (confirm).
  * Тестовый режим — EmulatorTerminal, иначе драйвер из config/restaurant.php (terminal.driver).
  */
 class TerminalService
@@ -94,10 +97,7 @@ class TerminalService
         $wait = max(30, (int) config('restaurant.terminal.wait_seconds', 180));
         if ($payment->isPending() && $payment->created_at->lt(now()->subSeconds($wait))) {
             $this->call($payment, fn () => $driver->cancel($payment, $settings));
-            $payment->refresh();
-            if ($payment->isPending()) {
-                $this->finish($payment, 'error', 'Терминал не ответил за '.intdiv($wait, 60).' мин. Проверьте экран и чек терминала: если оплата прошла, обратитесь к администратору');
-            }
+            $this->finishPending($payment, 'error', 'Терминал не ответил за '.intdiv($wait, 60).' мин. Проверьте экран и чек терминала: если оплата прошла, обратитесь к администратору');
         }
 
         return $payment->fresh();
@@ -114,7 +114,7 @@ class TerminalService
         try {
             $this->apply($payment, $driver->cancel($payment, $settings));
         } catch (TerminalException $e) {
-            $this->finish($payment, 'error', 'Отмена не подтверждена: '.$e->getMessage().'. Проверьте экран терминала');
+            $this->finishPending($payment, 'error', 'Отмена не подтверждена: '.$e->getMessage().'. Проверьте экран терминала');
         }
 
         return $payment->fresh();
@@ -129,11 +129,9 @@ class TerminalService
         if (! in_array($outcome, EmulatorTerminal::OUTCOMES, true)) {
             throw ValidationException::withMessages(['result' => 'Исход: approved или declined']);
         }
-        if ($payment->isPending()) {
-            $payment->update(['meta' => ['outcome' => $outcome] + ($payment->meta ?? [])]);
-        }
+        $this->whilePending($payment, fn (TerminalPayment $p) => $p->update(['meta' => ['outcome' => $outcome] + ($p->meta ?? [])]));
 
-        return $this->refresh($payment);
+        return $this->refresh($payment->fresh());
     }
 
     /**
@@ -147,46 +145,86 @@ class TerminalService
             $this->apply($payment, $request());
         } catch (TerminalException $e) {
             if ($first) {
-                $this->finish($payment, 'error', $e->getMessage());
+                $this->finishPending($payment, 'error', $e->getMessage());
 
                 return;
             }
-            $payment->forceFill(['errors' => $payment->errors + 1, 'message' => mb_substr($e->getMessage(), 0, 200)])->save();
+            $this->whilePending($payment, fn (TerminalPayment $p) => $p->forceFill([
+                'errors' => $p->errors + 1, 'message' => mb_substr($e->getMessage(), 0, 200),
+            ])->save());
         }
     }
 
     private function apply(TerminalPayment $payment, TerminalResult $result): void
     {
-        if ($result->status === 'pending') {
-            $payment->forceFill(['meta' => $result->meta ?: $payment->meta, 'message' => $result->message, 'errors' => 0])->save();
-
-            return;
+        if ($result->status === 'approved') {
+            $this->confirm($payment, $result);
+        } elseif ($result->status !== 'pending') {
+            $this->finishPending($payment, $result->status, $result->message ?? TerminalPayment::STATUS_NAMES[$result->status], $result);
+        } else {
+            // meta меняем, только если её изменил драйвер: пока терминал отвечал, её мог обновить другой запрос
+            $meta = $result->meta && $result->meta !== $payment->meta ? ['meta' => $result->meta] : [];
+            $this->whilePending($payment, fn (TerminalPayment $p) => $p->forceFill($meta + ['message' => $result->message, 'errors' => 0])->save());
         }
-        if ($result->status !== 'approved') {
-            $this->finish($payment, $result->status, $result->message ?? TerminalPayment::STATUS_NAMES[$result->status], $result);
+    }
 
-            return;
-        }
-
-        // Оплачено: заказ оплачивается картой этой операцией. Повторный ответ «оплачено» ничего не меняет.
+    /**
+     * Терминал подтвердил оплату: заказ оплачивается картой этой операцией. Повторное подтверждение ничего не меняет.
+     *
+     * Деньги гостя уже списаны, поэтому подтверждение не теряется, даже если параллельный запрос успел записать
+     * «отменено» или «ошибка»: заказ закрывается. Если закрыть его нельзя (уже оплачен иначе, отменён, изменилась
+     * сумма), в оплате остаются номер операции и сообщение для администратора — по ним гостю возвращают деньги.
+     */
+    private function confirm(TerminalPayment $payment, TerminalResult $result): void
+    {
         try {
-            DB::transaction(function () use ($payment, $result) {
-                $locked = TerminalPayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
-                if (! $locked->isPending()) {
+            $this->locked($payment, function (TerminalPayment $p) use ($result) {
+                if ($p->status === 'approved') {
                     return;
                 }
-                $by = $locked->employee ?? $locked->order->waiter;
-                $this->orders->pay($by, $locked->order, 'card', null, $locked);
-                $this->finish($locked, 'approved', $result->message ?? 'Оплачено', $result);
+                // сотрудника могли удалить, пока шла оплата, — заказ всё равно закрывается
+                [$order, $already] = $this->orders->pay($p->employee ?? $p->order->waiter, $p->order, 'card', null, $p);
+                if ($already) {
+                    throw new RestaurantConflict('заказ №'.$order->number.' уже оплачен', $order->id);
+                }
+                $this->finish($p, 'approved', $result->message ?? 'Оплачено', $result);
             });
         } catch (Throwable $e) {
             report($e);
-            $reason = $e instanceof ValidationException ? collect($e->errors())->flatten()->first() : $e->getMessage();
-            $this->finish($payment->fresh(), 'error', 'Терминал подтвердил оплату, но заказ не закрыт: '.$reason.'. Обратитесь к администратору', $result);
+            $reason = match (true) {
+                $e instanceof ValidationException => collect($e->errors())->flatten()->first(),
+                $e instanceof RestaurantConflict => $e->getMessage(),
+                default => 'ошибка сервера', // подробности — в журнале, а не на экране кассира
+            };
+            $this->locked($payment, function (TerminalPayment $p) use ($reason, $result) {
+                if ($p->status !== 'approved') {
+                    $this->finish($p, 'error', 'Терминал подтвердил оплату, но заказ не закрыт: '.$reason.'. Обратитесь к администратору', $result);
+                }
+            });
         }
-        $payment->refresh();
     }
 
+    /** Изменить оплату под блокировкой: параллельные ответы терминала записываются строго по очереди. */
+    private function locked(TerminalPayment $payment, callable $change): void
+    {
+        DB::transaction(function () use ($payment, $change) {
+            Store::locked();
+            $change(TerminalPayment::whereKey($payment->id)->lockForUpdate()->firstOrFail());
+        });
+    }
+
+    /** То же, но только пока оплата ждёт терминал: законченную не трогаем. */
+    private function whilePending(TerminalPayment $payment, callable $change): void
+    {
+        $this->locked($payment, fn (TerminalPayment $p) => $p->isPending() ? $change($p) : null);
+    }
+
+    private function finishPending(TerminalPayment $payment, string $status, ?string $message, ?TerminalResult $result = null): void
+    {
+        $this->whilePending($payment, fn (TerminalPayment $p) => $this->finish($p, $status, $message, $result));
+    }
+
+    /** Записать исход. Вызывается под блокировкой (whilePending, confirm). */
     private function finish(TerminalPayment $payment, string $status, ?string $message, ?TerminalResult $result = null): void
     {
         $payment->forceFill([

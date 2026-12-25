@@ -11,35 +11,43 @@
 'use strict';
 (function () {
   const { html } = R;
-  const K = {
+  const fresh = () => ({
     board: null,
     seen: null, // id карточек, которые уже были на доске (звук — только на новые)
     signature: '',
+    alerts: '',
+    animated: false,
     timer: null,
-    poll: 5000,
-    printing: false,
     error: '',
-  };
+  });
+  const K = Object.assign({ poll: 5000, printing: false }, fresh());
   const COLUMNS = [['new', 'Новые', 'Новых заказов нет'], ['cooking', 'Готовятся', 'Ничего не готовится'], ['ready', 'Готово', 'Пусто']];
   const ITEM_STATUS = { new: '', cooking: 'готовится', ready: 'готово', served: 'подано', cancelled: 'отмена' };
 
+  // слушатели и часы — один раз на страницу: вход следующего сотрудника новых не добавляет
+  document.addEventListener('pointerdown', () => R.unlockAudio(), { passive: true });
+  window.addEventListener('resize', () => { if (R.me) fit(R.$('#view')); });
+  setInterval(() => { if (R.me) tick(); }, 1000);
+  R.live = () => refresh();
+  R.onStop = () => {
+    clearTimeout(K.timer);
+    Object.assign(K, fresh());
+    ['#view', '#alerts', '#stop-list'].forEach((sel) => R.set(R.$(sel), ''));
+  };
   R.start((me) => {
     K.poll = (me.poll_seconds || 5) * 1000;
     R.set(R.$('#brand-name'), me.store.name + ' · кухня');
     R.keepAwake();
     // звук: браузер разрешает его после касания экрана или с флагом автозапуска в Chrome
     R.unlockAudio();
-    document.addEventListener('pointerdown', () => R.unlockAudio(), { passive: true });
-    R.live = () => refresh();
     tick();
-    setInterval(tick, 1000);
-    window.addEventListener('resize', () => fit(R.$('#view')));
     refresh();
   });
 
   // ---------------------------------------------------------------- опрос сервера
   async function refresh() {
     clearTimeout(K.timer);
+    if (!R.me) return;
     try {
       const board = await R.api('GET', '/kitchen/board', undefined, { timeout: 10000 });
       R.syncClock(board.server_time);
@@ -50,6 +58,7 @@
       K.error = e.status === 0 ? 'Нет связи с сервером — показаны последние данные' : e.message;
       renderAlerts();
     }
+    clearTimeout(K.timer); // следующий опрос — один, даже если обновлений шло несколько сразу
     K.timer = setTimeout(refresh, document.visibilityState === 'visible' ? K.poll : K.poll * 3);
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && R.me) refresh(); });
@@ -190,6 +199,7 @@
           const res = await R.api('POST', '/kitchen/print-jobs/' + job.id + '/claim');
           await R.printDoc(res.job.document);
         } catch (e) {
+          if (e.status === 401) break; // вышли — следующий вход начнёт заново
           if (e.status !== 409) { K.error = e.message; renderAlerts(); break; }
         }
       }

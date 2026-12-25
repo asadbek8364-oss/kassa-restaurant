@@ -55,6 +55,9 @@ class CleanInstallTest extends TestCase
             ->assertJsonPath('needs_setup', true)->assertJsonPath('demo_hint', null);
         $this->assertSame([], $options->json('employees'));
         $this->getJson('/api/restaurant/options?app=cashier')->assertOk()->assertJsonPath('needs_setup', true);
+        $this->getJson('/api/kassa/options')->assertOk()->assertJsonPath('needs_setup', true)->assertJsonPath('store.id', null)->assertJsonPath('employees', []);
+        // открытие страницы входа ничего не создаёт — магазин появляется только в мастере
+        $this->assertSame(0, Store::query()->count());
 
         // демо через мастер или API недоступно
         $this->postJson('/api/kassa/setup', ['demo' => true])->assertNotFound();

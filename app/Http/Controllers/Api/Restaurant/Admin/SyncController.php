@@ -37,17 +37,24 @@ class SyncController extends RestaurantController
     {
         $this->onlyLocal();
         $data = $this->check($request, [
-            'url' => 'required|string|max:200|url',
+            'url' => 'required|string|max:200|url:http,https',
             'token' => 'nullable|string|min:20|max:200',
         ]);
         $url = rtrim(trim($data['url']), '/');
         if (! str_starts_with($url, 'https://') && app()->environment('production')) {
             throw ValidationException::withMessages(['url' => 'Нужен адрес с https:// — токен нельзя передавать открытым текстом']);
         }
+        if (array_intersect_key(parse_url($url), ['user' => 1, 'pass' => 1, 'query' => 1, 'fragment' => 1]) !== []) {
+            throw ValidationException::withMessages(['url' => 'Нужен только адрес сервера, например https://restoran.example.uz — без логина, пароля и параметров']);
+        }
         $settings = Settings::current();
         $token = trim((string) ($data['token'] ?? ''));
         if ($token === '' && (string) $settings->sync_token === '') {
             throw ValidationException::withMessages(['token' => 'Введите sync-токен, выпущенный в онлайн-админке']);
+        }
+        // сохранённый токен показать нельзя — и увести его, подставив чужой адрес, тоже
+        if ($token === '' && self::origin($url) !== self::origin((string) $settings->sync_url)) {
+            throw ValidationException::withMessages(['token' => 'Адрес сервера изменился — введите sync-токен ещё раз: сохранённый на новый адрес не отправляется']);
         }
         $settings->sync_url = $url;
         if ($token !== '') {
@@ -108,6 +115,15 @@ class SyncController extends RestaurantController
         Settings::current()->forceFill(['sync_token_hash' => null, 'sync_token_hint' => null, 'sync_token_issued_at' => null])->save();
 
         return response()->json(['ok' => true]);
+    }
+
+    /** Сервер, которому уходит токен: протокол, имя и порт. */
+    private static function origin(string $url): array
+    {
+        $parts = parse_url($url);
+        $scheme = strtolower($parts['scheme'] ?? '');
+
+        return [$scheme, strtolower($parts['host'] ?? ''), $parts['port'] ?? ($scheme === 'http' ? 80 : 443)];
     }
 
     private function onlyLocal(): void

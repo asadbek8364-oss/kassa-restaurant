@@ -14,6 +14,8 @@ use App\Services\Restaurant\Terminal\JsonTcpTerminal;
 use App\Services\Restaurant\Terminal\TerminalException;
 use App\Services\Restaurant\Terminal\TerminalService;
 use App\Support\Kassa\Presenter as KassaPresenter;
+use App\Support\Restaurant\Mode;
+use App\Support\Restaurant\NetGuard;
 use App\Support\Restaurant\Presenter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,6 +25,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * Настройки: параметры ресторана, принтер кухни (сетевой ESC/POS или печать из браузера), очередь печати,
  * платёжный терминал кассы (включён, адрес и порт в локальной сети, тестовый режим с эмулятором).
+ * Принтер и терминал стоят в ресторане, поэтому на онлайн-сервере эти разделы закрыты (409).
  */
 class SettingsController extends RestaurantController
 {
@@ -67,6 +70,7 @@ class SettingsController extends RestaurantController
 
     public function updatePrinter(Request $request): JsonResponse
     {
+        $this->onlyLocal();
         $data = $this->check($request, [
             'printer_mode' => ['required', Rule::in(Settings::PRINTER_MODES)],
             'printer_host' => ['nullable', 'string', 'max:100', 'regex:/^[A-Za-z0-9.\-:]+$/'],
@@ -76,6 +80,9 @@ class SettingsController extends RestaurantController
         ]);
         if ($data['printer_mode'] === 'network' && empty($data['printer_host'])) {
             throw ValidationException::withMessages(['printer_host' => 'Укажите IP-адрес принтера, например 192.168.1.50']);
+        }
+        if ($data['printer_mode'] === 'network') {
+            $this->checkDeviceHost('printer_host', $data['printer_host']);
         }
         Settings::current()->update([
             'printer_mode' => $data['printer_mode'],
@@ -94,6 +101,7 @@ class SettingsController extends RestaurantController
      */
     public function updateTerminal(Request $request): JsonResponse
     {
+        $this->onlyLocal();
         $data = $this->check($request, [
             'terminal_enabled' => 'required|boolean',
             'terminal_test' => 'required|boolean',
@@ -104,6 +112,9 @@ class SettingsController extends RestaurantController
         $test = (bool) $data['terminal_test'];
         if ($enabled && ! $test && (empty($data['terminal_host']) || empty($data['terminal_port']))) {
             throw ValidationException::withMessages(['terminal_host' => 'Укажите адрес и порт терминала в локальной сети, например 192.168.1.60 и 8888, или включите тестовый режим']);
+        }
+        if ($enabled && ! $test) {
+            $this->checkDeviceHost('terminal_host', $data['terminal_host']);
         }
         $settings = Settings::current();
         if (! $enabled && TerminalPayment::where('status', 'pending')->exists()) {
@@ -122,6 +133,7 @@ class SettingsController extends RestaurantController
     /** Проверка связи с терминалом: эмулятор или настоящий терминал (по драйверу). */
     public function testTerminal(TerminalService $terminal): JsonResponse
     {
+        $this->onlyLocal();
         $settings = Settings::current();
         if (! $settings->terminalOn()) {
             throw ValidationException::withMessages(['terminal_enabled' => 'Терминал выключен — включите его и сохраните настройки']);
@@ -139,6 +151,7 @@ class SettingsController extends RestaurantController
      */
     public function testPrint(PrintQueue $queue, ReceiptTemplates $templates): JsonResponse
     {
+        $this->onlyLocal();
         $settings = Settings::current();
         if (! $settings->printingEnabled()) {
             throw ValidationException::withMessages(['printer_mode' => 'Печать выключена — выберите сетевой принтер или печать из браузера']);
@@ -173,11 +186,27 @@ class SettingsController extends RestaurantController
 
     public function retryJob(PrintJob $job, PrintQueue $queue): JsonResponse
     {
+        $this->onlyLocal();
         if ($job->status === 'done') {
             throw ValidationException::withMessages(['job' => 'Этот чек уже напечатан — для копии используйте повторную печать на экране кухни']);
         }
         $queue->retry($job);
 
         return response()->json(['job' => Presenter::printJob($job->fresh())]);
+    }
+
+    private function onlyLocal(): void
+    {
+        if (Mode::online()) {
+            abort(409, 'Это онлайн-сервер: принтер и терминал настраиваются в админке локального сервера ресторана');
+        }
+    }
+
+    /** IP вне сети ресторана не сохраняем; имя (printer.lan) проверяется при подключении, когда известен его адрес. */
+    private function checkDeviceHost(string $field, string $host): void
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP) && ! NetGuard::inDeviceNetwork($host)) {
+            throw ValidationException::withMessages([$field => 'Нужен адрес в локальной сети ресторана, например 192.168.1.50. Другие сети разрешает хозяин сервера: RESTAURANT_DEVICE_NETWORKS в .env']);
+        }
     }
 }

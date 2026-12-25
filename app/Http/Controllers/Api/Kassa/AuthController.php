@@ -7,22 +7,18 @@ use App\Models\Kassa\Store;
 use App\Models\Kassa\Token;
 use App\Rules\KassaPin;
 use App\Services\Kassa\KassaDemoService;
+use App\Support\Kassa\PinGuard;
 use App\Support\Kassa\Presenter;
 use App\Support\Kassa\StoreContext;
 use App\Support\Restaurant\Apps;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends KassaController
 {
-    private const MAX_PIN_ATTEMPTS = 5;
-
-    /** После 5 неверных PIN подряд вход сотрудника закрыт на 15 минут. */
-    private const PIN_LOCK_SECONDS = 900;
+    public function __construct(private readonly PinGuard $guard) {}
 
     /**
      * Экран входа: магазины, сотрудники выбранного магазина (его продавцы и владельцы), нужна ли первая настройка.
@@ -30,15 +26,14 @@ class AuthController extends KassaController
      */
     public function options(Request $request, StoreContext $context): JsonResponse
     {
-        $store = $this->storeFor($request->query('store_id'));
-        $context->set($store);
+        $store = self::entryStore($request->query('store_id'));
 
         return response()->json([
             'store' => Presenter::store($store),
             'stores' => Store::orderBy('id')->get(['id', 'name'])->map(fn ($s) => ['id' => $s->id, 'name' => $s->name])->all(),
             'needs_setup' => ! Employee::withoutGlobalScopes()->exists(),
-            'employees' => Employee::where('active', true)->whereIn('role', Apps::roles('kassa'))->orderByRaw("CASE WHEN role = 'owner' THEN 0 ELSE 1 END")->orderBy('name')
-                ->get(['id', 'name', 'role'])->map(fn ($e) => ['id' => $e->id, 'name' => $e->name, 'role' => $e->role])->all(),
+            'employees' => $store->exists ? $context->run($store, fn () => Employee::where('active', true)->whereIn('role', Apps::roles('kassa'))->orderByRaw("CASE WHEN role = 'owner' THEN 0 ELSE 1 END")->orderBy('name')
+                ->get(['id', 'name', 'role'])->map(fn ($e) => ['id' => $e->id, 'name' => $e->name, 'role' => $e->role])->all()) : [],
             'demo_hint' => $store->is_demo && KassaDemoService::allowed() ? KassaDemoService::hint() : null,
             'demo_available' => KassaDemoService::allowed(),
             'setup_code_required' => self::setupState()['required'],
@@ -46,12 +41,15 @@ class AuthController extends KassaController
         ]);
     }
 
-    /** Магазин по id из запроса или первый (при пустой базе он создаётся). */
-    private function storeFor(mixed $id): Store
+    /**
+     * Магазин экрана входа: по id, который помнит устройство, или первый. В пустой базе — несохранённая заготовка:
+     * магазин создаёт мастер первой настройки, а не посторонний, открывший страницу.
+     */
+    public static function entryStore(mixed $id): Store
     {
         $found = is_numeric($id) ? Store::find((int) $id) : null;
 
-        return $found ?? Store::query()->orderBy('id')->first() ?? Store::current();
+        return $found ?? Store::query()->orderBy('id')->first() ?? new Store(['name' => StoreContext::DEFAULT_NAME]);
     }
 
     /**
@@ -100,7 +98,7 @@ class AuthController extends KassaController
             });
         }
 
-        return $this->session($owner, Store::query()->orderBy('id')->firstOrFail(), 201);
+        return $this->session($request, $owner, Store::query()->orderBy('id')->firstOrFail(), 201);
     }
 
     /**
@@ -114,28 +112,18 @@ class AuthController extends KassaController
             'store_id' => 'nullable|integer',
         ]);
 
-        $key = 'kassa-pin:'.$data['employee_id'];
-        if (RateLimiter::tooManyAttempts($key, self::MAX_PIN_ATTEMPTS)) {
-            return response()->json(['message' => 'Слишком много попыток. Попробуйте через '.RateLimiter::availableIn($key).' сек.'], 429);
-        }
-
-        $employee = Employee::withoutGlobalScopes()->where('active', true)->find($data['employee_id']);
-        if (! $employee || ! Hash::check($data['pin'], $employee->pin)) {
-            RateLimiter::hit($key, self::PIN_LOCK_SECONDS);
-            throw ValidationException::withMessages(['pin' => 'Неверный PIN']);
-        }
-        RateLimiter::clear($key);
+        $employee = $this->guard->verify($request, (int) $data['employee_id'], (string) $data['pin']);
         if (! Apps::allows('kassa', $employee->role)) {
             // официант и повар работают в своих приложениях ресторана
             throw ValidationException::withMessages(['employee_id' => 'Ваш интерфейс — '.Apps::NAMES[Apps::home($employee->role)].': '.Apps::url(Apps::home($employee->role))]);
         }
 
-        $store = $employee->isOwner() ? $this->storeFor($data['store_id'] ?? null) : Store::find($employee->store_id);
-        if (! $store) {
+        $store = $employee->isOwner() ? self::entryStore($data['store_id'] ?? null) : Store::find($employee->store_id);
+        if (! $store?->exists) {
             throw ValidationException::withMessages(['employee_id' => 'Магазин сотрудника не найден — обратитесь к владельцу']);
         }
 
-        return $this->session($employee, $store);
+        return $this->session($request, $employee, $store);
     }
 
     /** Проверка связи для офлайн-очереди: сервер доступен и вход ещё действует. */
@@ -151,14 +139,14 @@ class AuthController extends KassaController
         return response()->json(['ok' => true]);
     }
 
-    private function session(Employee $employee, Store $store, int $status = 200): JsonResponse
+    private function session(Request $request, Employee $employee, Store $store, int $status = 200): JsonResponse
     {
         app(StoreContext::class)->set($store);
 
-        return response()->json([
+        return $this->guard->remember($request, $employee, response()->json([
             'token' => Token::issue($employee, $store),
             'employee' => Presenter::employee($employee),
             'store' => Presenter::store($store),
-        ], $status);
+        ], $status));
     }
 }

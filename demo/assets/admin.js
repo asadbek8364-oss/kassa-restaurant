@@ -6,7 +6,8 @@
 'use strict';
 (function () {
   const { html, raw } = R;
-  const A = { section: 'home', data: {}, cat: 'all', reportRange: 'week', from: null, to: null, orderFilter: 'open', orderDate: null };
+  const fresh = () => ({ section: 'home', data: {}, cat: 'all', reportRange: 'week', from: null, to: null, orderFilter: 'open', orderDate: null, order: null });
+  const A = fresh();
   const ICON = {
     home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>',
     menu: '<path d="M5 4h14M5 9h14M5 14h9M5 19h9"/>',
@@ -24,13 +25,20 @@
   const svg = (name) => raw('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>');
   const PAY = { cash: 'Наличные', card: 'Карта' };
 
+  // слушатель — один раз на страницу: вход следующего сотрудника новых не добавляет
+  window.addEventListener('hashchange', () => { if (R.me) route(); });
+  R.onStop = () => {
+    Object.assign(A, fresh());
+    R.set(R.$('#view'), html`<div class="boot">Загрузка…</div>`);
+    ['#side-foot', '#top-actions', '#banner'].forEach((sel) => R.set(R.$(sel), ''));
+    R.$('#banner').hidden = true;
+  };
   R.start((me) => {
     A.orderDate = R.today();
     R.set(R.$('#brand-name'), me.store.name);
     R.set(R.$('#brand-mode'), me.mode_name);
     renderNav();
     renderFoot();
-    window.addEventListener('hashchange', route);
     route();
   });
   const STEP = { new: ['cooking', 'Готовится'], cooking: ['ready', 'Готово'], ready: ['served', 'Подано'] };
@@ -68,7 +76,7 @@
   }
   const reload = () => route();
   const load = async (path) => {
-    try { return await R.api('GET', path); } catch (e) { R.fail(e); R.set(R.$('#view'), html`<div class="card empty">${e.message}</div>`); return null; }
+    try { return await R.api('GET', path); } catch (e) { if (e.status === 401) return null; R.fail(e); R.set(R.$('#view'), html`<div class="card empty">${e.message}</div>`); return null; }
   };
   const view = (content) => R.set(R.$('#view'), content);
   const actions = (content) => R.set(R.$('#top-actions'), content);
@@ -106,10 +114,10 @@
         <section class="card"><div class="card-h"><h2>Открытые заказы</h2><a class="btn btn-sm btn-ghost" href="#orders">Все заказы</a></div>
           ${d.open_orders.length ? html`<div class="list">${d.open_orders.map((o) => orderRow(o))}</div>` : html`<div class="empty">Открытых заказов нет</div>`}</section>
         <section>
-          <div class="card"><div class="card-h"><h2>Принтер кухни</h2><a class="btn btn-sm btn-ghost" href="#settings">Настройки</a></div>
+          ${s.mode === 'online' ? '' : html`<div class="card"><div class="card-h"><h2>Принтер кухни</h2><a class="btn btn-sm btn-ghost" href="#settings">Настройки</a></div>
             <p>${{ off: 'Печать выключена', network: 'Сетевой принтер ESC/POS', browser: 'Печать из браузера на экране кухни' }[d.printer.mode]}</p>
             ${d.printer.pending ? html`<p class="pill warn">Ждут печати: ${d.printer.pending}</p> ` : ''}${d.printer.failed ? html`<p class="pill bad">Не напечатано за сутки: ${d.printer.failed}</p>` : ''}
-            ${d.printer.last_error ? html`<p class="sub">${d.printer.last_error}</p>` : ''}</div>
+            ${d.printer.last_error ? html`<p class="sub">${d.printer.last_error}</p>` : ''}</div>`}
           ${syncCard(s)}
         </section>
       </div>`);
@@ -211,13 +219,15 @@
     A.data.staff = d.staff;
     actions(html`<button class="btn btn-primary" data-act="editStaff">+ Сотрудник</button>`);
     const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen', seller: '/kassa/' }; // адрес приложения роли (подпись)
+    const me = R.me.employee;
+    const foreignAdmin = (e) => e.role === 'admin' && me.role !== 'owner' && e.id !== me.id; // другого администратора меняет владелец
     view(html`<section class="card"><div class="card-h"><h2>Команда</h2><span class="sub">Вход по PIN: роль определяет, какое приложение откроется</span></div>
       <div class="list">${d.staff.map((e) => html`<div class="list-row${e.active ? '' : ' off'}">
         <span class="avatar sm ${e.role}">${R.initials(e.name)}</span>
         <div class="grow"><div class="t">${e.name}${e.active ? '' : html` <span class="pill">отключён</span>`}${e.global ? html` <span class="pill violet">все рестораны</span>` : ''}</div>
           <div class="s">${e.role_name} · ${home[e.role] || ''}${e.phone ? ' · ' + e.phone : ''}</div></div>
-        ${e.global ? '' : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
-          ${e.id === R.me.employee.id ? '' : html`<button class="btn btn-sm${e.active ? '' : ' btn-soft'}" data-act="toggleStaff" data-id="${e.id}">${e.active ? 'Отключить' : 'Вернуть'}</button>`}`}
+        ${e.global ? '' : foreignAdmin(e) ? html`<span class="sub">меняет владелец</span>` : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
+          ${e.id === me.id ? '' : html`<button class="btn btn-sm${e.active ? '' : ' btn-soft'}" data-act="toggleStaff" data-id="${e.id}">${e.active ? 'Отключить' : 'Вернуть'}</button>`}`}
       </div>`)}</div></section>`);
   }
 
@@ -360,30 +370,35 @@
           <div class="form-actions"><button class="btn btn-primary">Сохранить</button></div>
         </form></section>
 
-      <section class="card"><div class="card-h"><h2>Принтер кухни</h2></div>
-        <form data-submit="savePrinter">
-          <div class="field"><label for="p-mode">Способ печати</label><select class="select" id="p-mode" name="printer_mode" data-change="printerMode">
-            ${[['off', 'Не печатать'], ['network', 'Сетевой принтер ESC/POS (IP и порт)'], ['browser', 'Печать из браузера на экране кухни']].map(([v, l]) => html`<option value="${v}"${raw(st.printer_mode === v ? ' selected' : '')}>${l}</option>`)}</select></div>
-          <div data-printer="network"${raw(st.printer_mode === 'network' ? '' : ' hidden')}>
-            <div class="row2"><div class="field"><label for="p-host">IP-адрес принтера</label><input class="input mono" id="p-host" name="printer_host" value="${st.printer_host || ''}" placeholder="192.168.1.50" inputmode="decimal"></div>
-              <div class="field"><label for="p-port">Порт</label><input class="input mono" id="p-port" name="printer_port" type="number" min="1" max="65535" value="${st.printer_port || 9100}"></div></div>
-          </div>
-          ${R.demo ? html`<p class="pill info" style="margin-bottom:12px">Демо: принтер виртуальный — напечатанные чеки видны в лаунчере, раздел «Принтер кухни»</p>` : ''}
-          <div data-printer="browser"${raw(st.printer_mode === 'browser' ? '' : ' hidden')}><p class="sub">Чеки печатает экран кухни (/kitchen) через окно печати браузера. Чтобы печать шла без диалога, запустите на кухонном компьютере Chrome с флагом <code>--kiosk-printing</code>.</p></div>
-          <div class="row2"><div class="field"><label for="p-cp">Кодовая страница кириллицы</label><select class="select" id="p-cp" name="printer_codepage">${d.codepages.map((c) => html`<option value="${c}"${raw(st.printer_codepage === c ? ' selected' : '')}>${c === 'cp866' ? 'CP866 (ESC t 17)' : 'Windows-1251 (ESC t 46)'}</option>`)}</select></div>
-            <div class="field"><label for="p-w">Символов в строке</label><select class="select" id="p-w" name="printer_width">${d.widths.map((w) => html`<option value="${w}"${raw(st.printer_width === w ? ' selected' : '')}>${w}${w === 48 ? ' — лента 80 мм' : w === 32 ? ' — лента 58 мм' : ''}</option>`)}</select></div></div>
-          <div class="form-actions"><button type="button" class="btn" data-act="testPrint"${raw(st.printer_mode === 'off' ? ' disabled' : '')}>Тестовая печать</button><button class="btn btn-primary">Сохранить</button></div>
-        </form>
-        ${jobs && jobs.jobs.length ? html`<h3 style="margin:16px 0 4px;font-size:15px">Последние задания печати</h3><div class="list">${jobs.jobs.slice(0, 8).map((j) => html`<div class="list-row">
-          <div class="grow"><div class="t">${j.title}</div><div class="s">${R.dateTime(j.created_at)} · ${j.kind_name}${j.attempts ? ' · попыток ' + j.attempts : ''}${j.last_error && j.status !== 'done' ? ' · ' + j.last_error : ''}</div></div>
-          <span class="pill ${{ done: 'ok', pending: 'warn', printing: 'info', failed: 'bad' }[j.status]}">${{ done: 'напечатан', pending: 'ждёт', printing: 'печатается', failed: 'не напечатан' }[j.status]}</span>
-          ${j.status === 'failed' || j.status === 'pending' ? html`<button class="btn btn-sm" data-act="retryJob" data-id="${j.id}">Повторить</button>` : ''}</div>`)}</div>` : ''}
-      </section>
-
-      ${terminalSettings(st, d.terminal_driver)}
+      ${sy.mode === 'online' ? html`<section class="card"><div class="card-h"><h2>Принтер и терминал</h2></div>
+        <p class="sub">Принтер кухни и платёжный терминал подключаются к локальному серверу ресторана — они настраиваются в его админке.</p></section>`
+        : html`${printerSettings(d, jobs)}${terminalSettings(st, d.terminal_driver)}`}
 
       ${syncSettings(sy, s.log)}
     </div>`);
+  }
+
+  function printerSettings(d, jobs) {
+    const st = d.settings;
+    return html`<section class="card"><div class="card-h"><h2>Принтер кухни</h2></div>
+      <form data-submit="savePrinter">
+        <div class="field"><label for="p-mode">Способ печати</label><select class="select" id="p-mode" name="printer_mode" data-change="printerMode">
+          ${[['off', 'Не печатать'], ['network', 'Сетевой принтер ESC/POS (IP и порт)'], ['browser', 'Печать из браузера на экране кухни']].map(([v, l]) => html`<option value="${v}"${raw(st.printer_mode === v ? ' selected' : '')}>${l}</option>`)}</select></div>
+        <div data-printer="network"${raw(st.printer_mode === 'network' ? '' : ' hidden')}>
+          <div class="row2"><div class="field"><label for="p-host">IP-адрес принтера</label><input class="input mono" id="p-host" name="printer_host" value="${st.printer_host || ''}" placeholder="192.168.1.50" inputmode="decimal"></div>
+            <div class="field"><label for="p-port">Порт</label><input class="input mono" id="p-port" name="printer_port" type="number" min="1" max="65535" value="${st.printer_port || 9100}"></div></div>
+        </div>
+        ${R.demo ? html`<p class="pill info" style="margin-bottom:12px">Демо: принтер виртуальный — напечатанные чеки видны в лаунчере, раздел «Принтер кухни»</p>` : ''}
+        <div data-printer="browser"${raw(st.printer_mode === 'browser' ? '' : ' hidden')}><p class="sub">Чеки печатает экран кухни (/kitchen) через окно печати браузера. Чтобы печать шла без диалога, запустите на кухонном компьютере Chrome с флагом <code>--kiosk-printing</code>.</p></div>
+        <div class="row2"><div class="field"><label for="p-cp">Кодовая страница кириллицы</label><select class="select" id="p-cp" name="printer_codepage">${d.codepages.map((c) => html`<option value="${c}"${raw(st.printer_codepage === c ? ' selected' : '')}>${c === 'cp866' ? 'CP866 (ESC t 17)' : 'Windows-1251 (ESC t 46)'}</option>`)}</select></div>
+          <div class="field"><label for="p-w">Символов в строке</label><select class="select" id="p-w" name="printer_width">${d.widths.map((w) => html`<option value="${w}"${raw(st.printer_width === w ? ' selected' : '')}>${w}${w === 48 ? ' — лента 80 мм' : w === 32 ? ' — лента 58 мм' : ''}</option>`)}</select></div></div>
+        <div class="form-actions"><button type="button" class="btn" data-act="testPrint"${raw(st.printer_mode === 'off' ? ' disabled' : '')}>Тестовая печать</button><button class="btn btn-primary">Сохранить</button></div>
+      </form>
+      ${jobs && jobs.jobs.length ? html`<h3 style="margin:16px 0 4px;font-size:15px">Последние задания печати</h3><div class="list">${jobs.jobs.slice(0, 8).map((j) => html`<div class="list-row">
+        <div class="grow"><div class="t">${j.title}</div><div class="s">${R.dateTime(j.created_at)} · ${j.kind_name}${j.attempts ? ' · попыток ' + j.attempts : ''}${j.last_error && j.status !== 'done' ? ' · ' + j.last_error : ''}</div></div>
+        <span class="pill ${{ done: 'ok', pending: 'warn', printing: 'info', failed: 'bad' }[j.status]}">${{ done: 'напечатан', pending: 'ждёт', printing: 'печатается', failed: 'не напечатан' }[j.status]}</span>
+        ${j.status === 'failed' || j.status === 'pending' ? html`<button class="btn btn-sm" data-act="retryJob" data-id="${j.id}">Повторить</button>` : ''}</div>`)}</div>` : ''}
+    </section>`;
   }
 
   function terminalSettings(st, driver) {

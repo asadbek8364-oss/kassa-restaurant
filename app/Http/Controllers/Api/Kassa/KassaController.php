@@ -21,6 +21,8 @@ abstract class KassaController extends Controller
         'in' => 'Недопустимое значение поля «:attribute»',
         'exists' => 'Не найдено: «:attribute»',
         'uuid' => 'Неверный идентификатор операции',
+        'regex' => 'Недопустимое значение поля «:attribute»',
+        'url' => 'Поле «:attribute» должно быть адресом вида https://…',
         'date' => 'Поле «:attribute» должно быть датой',
         'digits_between' => 'PIN — от :min до :max цифр',
         'min' => [

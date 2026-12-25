@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Restaurant;
 
+use App\Models\Kassa\Employee;
+use App\Models\Kassa\Token;
 use App\Models\Restaurant\Order;
 use App\Models\Restaurant\Table;
 use App\Support\Kassa\Clock;
@@ -91,6 +93,59 @@ class AdminTest extends TestCase
         $this->postJson("/api/restaurant/admin/staff/{$this->admin->id}/toggle")->assertUnprocessable();
         // активные: администратор, кассир, официант, повар; отключённые — в конце
         $this->assertSame(['Дилшод Каримов', 'Малика Турсунова', 'Азиз Рахимов', 'Шахзода Юсупова', 'Мадина Алиева'], array_column($this->getJson('/api/restaurant/admin/staff')->json('staff'), 'name'));
+    }
+
+    public function test_new_pin_or_role_closes_previous_sessions(): void
+    {
+        $login = fn () => $this->postJson('/api/restaurant/login', ['employee_id' => $this->waiter->id, 'pin' => '2846', 'app' => 'waiter'])->assertOk()->json('token');
+        $open = fn (string $token) => $this->withToken($token)->getJson('/api/restaurant/waiter/state')->status();
+        $save = function (array $values) {
+            $this->actAs($this->admin);
+            $this->putJson("/api/restaurant/admin/staff/{$this->waiter->id}", $values + ['name' => 'Азиз Рахимов', 'role' => 'waiter'])->assertOk();
+        };
+        [$phone, $tablet] = [$login(), $login()];
+
+        // имя или телефон — вход остаётся
+        $save(['phone' => '+998 93 541-20-18']);
+        $this->assertSame([200, 200], [$open($phone), $open($tablet)]);
+
+        // новый PIN — все устройства официанта выходят
+        $save(['pin' => '7391']);
+        $this->assertSame([401, 401], [$open($phone), $open($tablet)]);
+
+        // другая роль — тоже
+        $token = $this->postJson('/api/restaurant/login', ['employee_id' => $this->waiter->id, 'pin' => '7391', 'app' => 'waiter'])->assertOk()->json('token');
+        $save(['role' => 'cashier']);
+        $this->assertSame(401, $open($token));
+    }
+
+    public function test_admin_changes_own_pin_and_only_the_owner_edits_other_admins(): void
+    {
+        $other = Employee::create(['name' => 'Камола Юнусова', 'role' => 'admin', 'pin' => '9372']);
+        $otherToken = Token::issue($other, $this->store);
+        $old = Token::issue($this->admin, $this->store);
+        $current = Token::issue($this->admin, $this->store);
+
+        // свой PIN: текущее устройство остаётся, остальные входы закрываются
+        $this->withToken($current)->putJson("/api/restaurant/admin/staff/{$this->admin->id}", ['name' => 'Дилшод Каримов', 'role' => 'admin', 'pin' => '8264'])->assertOk();
+        $this->withToken($current)->getJson('/api/restaurant/admin/staff')->assertOk();
+        $this->withToken($old)->getJson('/api/restaurant/admin/staff')->assertUnauthorized();
+
+        // другого администратора нельзя ни понизить, ни сменить ему PIN, ни отключить
+        $this->withToken($current);
+        $this->putJson("/api/restaurant/admin/staff/{$other->id}", ['name' => 'X', 'role' => 'waiter', 'pin' => '7391'])
+            ->assertUnprocessable()->assertJsonPath('errors.employee_id.0', 'Другого администратора может изменить только владелец');
+        $this->postJson("/api/restaurant/admin/staff/{$other->id}/toggle")->assertUnprocessable();
+        $this->withToken($otherToken)->getJson('/api/restaurant/admin/staff')->assertOk();
+        $this->assertSame(['Камола Юнусова', 'admin', true], [$other->fresh()->name, $other->fresh()->role, $other->fresh()->active]);
+
+        // владелец — может
+        $this->actAs(Employee::create(['name' => 'Рустам', 'role' => 'owner', 'pin' => '6194']));
+        $this->putJson("/api/restaurant/admin/staff/{$other->id}", ['name' => 'Камола Юнусова', 'role' => 'cashier'])->assertOk();
+        $this->withToken($otherToken)->getJson('/api/restaurant/me')->assertUnauthorized();
+        $this->actAs(Employee::where('role', 'owner')->sole());
+        $this->postJson("/api/restaurant/admin/staff/{$this->admin->id}/toggle")->assertOk()->assertJsonPath('employee.active', false);
+        $this->withToken($current)->getJson('/api/restaurant/me')->assertUnauthorized();
     }
 
     public function test_restaurant_settings(): void

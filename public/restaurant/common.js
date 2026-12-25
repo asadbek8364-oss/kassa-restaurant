@@ -15,6 +15,11 @@
   const API = '/api/restaurant';
   const KEY = 'restoran:';
   R.me = null;
+  // Вход сотрудника. На общем устройстве люди сменяют друг друга без перезагрузки страницы, поэтому приложение
+  // вешает слушатели один раз, а в R.onStop гасит таймеры и забывает данные того, кто вышел.
+  // Номер входа отличает ответы на его запросы, которые пришли уже после выхода.
+  let session = 0;
+  R.onStop = null;
   R.demo = window.RESTAURANT_DEMO || null;
   R.urls = Object.assign({ admin: '/admin', waiter: '/waiter', cashier: '/cashier', kitchen: '/kitchen', kassa: '/kassa/' }, R.demo ? R.demo.urls : {});
   R.assets = R.demo ? R.demo.assets : '/restaurant/';
@@ -167,14 +172,18 @@
 
   R.api = async (method, path, body, opts = {}) => {
     const token = opts.token !== undefined ? opts.token : R.token();
+    const started = session;
+    const ensureSame = () => { if (!opts.public && started !== session) throw new ApiError('Сотрудник уже вышел', 401); };
     let status;
     let data;
     try {
       ({ status, data } = await send(method, (opts.base || API) + path, body, token, opts.timeout));
     } catch (e) {
+      ensureSame();
       setOnline(false);
       throw new ApiError('Нет связи с сервером ресторана — проверьте Wi-Fi', 0);
     }
+    ensureSame();
     setOnline(true);
     if (status === 401 && !opts.public) {
       R.local.del(tokenKey());
@@ -227,7 +236,6 @@
     if (focus && opts.focus !== false && !(reopen && opts.keep)) setTimeout(() => focus.focus(), 30);
     return box;
   };
-  R.modalOpen = () => { const layer = R.$('#modal'); return !!layer && !layer.hidden && !layer.classList.contains('closing'); };
   R.closeModal = () => {
     const layer = R.$('#modal');
     if (!layer || layer.hidden || layer.classList.contains('closing')) return;
@@ -348,6 +356,7 @@
   R.keepAwake = async () => {
     try { if ('wakeLock' in navigator && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch (e) { /* не поддерживается */ }
   };
+  const releaseAwake = () => { const lock = wake; wake = null; if (lock) lock.release().catch(() => { /* уже отпущен */ }); };
   document.addEventListener('visibilitychange', () => { if (wake !== null && document.visibilityState === 'visible') R.keepAwake(); });
 
   // ---------------------------------------------------------------- PWA
@@ -361,8 +370,17 @@
   const L = { options: null, pick: null, pin: '', error: '', storeId: R.local.get('store'), onReady: null, setup: false };
   const APP_TITLE = { admin: 'Админка ресторана', waiter: 'Официант', cashier: 'Кассир', kitchen: 'Кухня' };
 
-  R.showLogin = (message) => {
+  // конец входа: ответы на прежние запросы больше не нужны, приложение гасит таймеры и забывает данные сотрудника
+  function stop() {
+    session += 1;
+    if (!R.me) return;
     R.me = null;
+    releaseAwake();
+    if (R.onStop) R.onStop();
+  }
+
+  R.showLogin = (message) => {
+    stop();
     const shell = R.$('#shell');
     if (shell) shell.hidden = true;
     R.closeModal();
@@ -376,7 +394,7 @@
   async function loadOptions() {
     try {
       L.options = await R.api('GET', '/options?app=' + R.app + (L.storeId ? '&store_id=' + L.storeId : ''), undefined, { public: true, token: null });
-      L.storeId = L.options.store.id;
+      L.storeId = L.options.store.id; // null — ресторан ещё не создан мастером
       R.local.set('store', L.storeId);
     } catch (e) {
       L.options = null;
@@ -489,10 +507,13 @@
         } catch (e) { L.error = e.message; renderLogin(); }
       });
     },
-    async logout() {
-      try { await R.api('POST', '/logout'); } catch (e) { /* выходим в любом случае */ }
+    logout() {
+      const token = R.token();
       R.local.del(tokenKey());
+      history.replaceState(null, '', location.pathname + location.search); // следующий сотрудник начнёт с первого экрана
       R.showLogin();
+      // сервер забывает вход; если связи нет — выходим всё равно
+      if (token) R.api('POST', '/logout', undefined, { token, public: true }).catch(() => { /* */ });
     },
   });
   document.addEventListener('change', (ev) => {
@@ -525,6 +546,7 @@
     R.boot();
   };
   R.boot = async () => {
+    stop();
     if (!R.token()) { R.showLogin(); return; }
     try {
       R.me = await R.api('GET', '/me');

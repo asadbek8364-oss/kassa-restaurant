@@ -54,9 +54,6 @@ class EmployeeController extends KassaController
             throw ValidationException::withMessages(['employee_id' => 'Нельзя отключить самого себя']);
         }
         $employee->update(['active' => ! $employee->active]);
-        if (! $employee->active) {
-            $employee->tokens()->delete();
-        }
 
         return response()->json(['employee' => Presenter::employee($employee)]);
     }

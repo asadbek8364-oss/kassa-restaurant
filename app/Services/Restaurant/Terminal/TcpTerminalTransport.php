@@ -2,15 +2,18 @@
 
 namespace App\Services\Restaurant\Terminal;
 
+use App\Support\Restaurant\NetGuard;
+
 /**
  * JSON по TCP: запрос — одна строка JSON с переводом строки, ответ — одна строка JSON.
- * Используется драйвером-образцом JsonTcpTerminal.
+ * Используется драйвером-образцом JsonTcpTerminal. Соединение — только с адресами локальной сети ресторана (NetGuard).
  */
 class TcpTerminalTransport implements TerminalTransport
 {
     public function exchange(string $host, int $port, array $message, float $timeout): array
     {
-        $address = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? "[{$host}]" : $host;
+        $ip = NetGuard::deviceIp($host) ?? throw new TerminalException("Терминал {$host}:{$port} недоступен: ".NetGuard::deviceRefusal());
+        $address = str_contains($ip, ':') ? "[{$ip}]" : $ip;
         $errno = 0;
         $errstr = '';
         $socket = @stream_socket_client("tcp://{$address}:{$port}", $errno, $errstr, $timeout);

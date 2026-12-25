@@ -119,7 +119,7 @@ class SyncClient
                 + Audit::whereNull('cloud_synced_at')->count(),
             'menu' => Category::withTrashed()->whereNull('synced_at')->count() + Dish::withTrashed()->whereNull('synced_at')->count()
                 + Table::withTrashed()->whereNull('synced_at')->count()
-                + Employee::whereNotNull('store_id')->whereNull('synced_at')->count()
+                + Employee::syncable()->whereNull('synced_at')->count()
                 + (Settings::current()->synced_at === null ? 1 : 0),
         ];
     }
@@ -235,7 +235,7 @@ class SyncClient
                 ->each($note)->map(fn ($d) => SyncFormat::dishRow($d, $categoryUuids))->values()->all(),
             'tables' => Table::withTrashed()->whereNull('synced_at')->orderBy('id')->get()
                 ->each($note)->map(fn ($t) => SyncFormat::tableRow($t))->values()->all(),
-            'staff' => Employee::whereNotNull('store_id')->whereIn('role', SyncFormat::STAFF_ROLES)->whereNull('synced_at')->orderBy('id')->get()
+            'staff' => Employee::syncable()->whereIn('role', SyncFormat::STAFF_ROLES)->whereNull('synced_at')->orderBy('id')->get()
                 ->each($note)->map(fn ($e) => SyncFormat::staffRow($e))->values()->all(),
         ];
         $settings = Settings::current();
@@ -331,24 +331,24 @@ class SyncClient
                 }
             }
 
-            foreach ((array) ($data['categories'] ?? []) as $r) {
+            foreach (SyncFormat::rows($data, 'categories') as $r) {
                 $changed['categories'] += $this->upsert(Category::class, $r, fn (Category $m) => SyncFormat::fillCategory($m, $r));
             }
             $categoryIds = Category::withTrashed()->pluck('id', 'uuid');
-            foreach ((array) ($data['dishes'] ?? []) as $r) {
+            foreach (SyncFormat::rows($data, 'dishes') as $r) {
                 $changed['dishes'] += $this->upsert(Dish::class, $r, fn (Dish $m) => SyncFormat::fillDish($m, $r, $categoryIds[$r['category_uuid'] ?? ''] ?? null));
             }
-            foreach ((array) ($data['tables'] ?? []) as $r) {
+            foreach (SyncFormat::rows($data, 'tables') as $r) {
                 $changed['tables'] += $this->upsert(Table::class, $r, fn (Table $m) => SyncFormat::fillTable($m, $r));
             }
-            foreach ((array) ($data['staff'] ?? []) as $r) {
-                if (! in_array($r['role'] ?? null, SyncFormat::STAFF_ROLES, true) || ! is_string($r['pin'] ?? null)) {
+            foreach (SyncFormat::rows($data, 'staff') as $r) {
+                if (! SyncFormat::isStaffRow($r)) {
                     continue;
                 }
                 $changed['staff'] += $this->upsert(Employee::class, $r, fn (Employee $m) => SyncFormat::fillStaff($m, $r));
             }
-            // отключённые на онлайн-сервере сотрудники сразу теряют вход
-            Token::whereIn('employee_id', Employee::whereNotNull('store_id')->where('active', false)->pluck('id'))->delete();
+            // отключённые на онлайн-сервере сотрудники сразу теряют вход (новый PIN или роль — тоже, см. Employee)
+            Token::whereIn('employee_id', Employee::syncable()->where('active', false)->pluck('id'))->delete();
 
             return $changed;
         }));
@@ -365,7 +365,8 @@ class SyncClient
             return 0;
         }
         $soft = $model !== Employee::class;
-        $m = ($soft ? $model::withTrashed() : $model::query())->where('uuid', $uuid)->first();
+        // владельцы — свои на каждом сервере: сотрудник с uuid здешнего владельца не применяется
+        $m = ($soft ? $model::withTrashed() : $model::syncable())->where('uuid', $uuid)->first();
         $deleted = (bool) ($r['deleted'] ?? false);
         if (! $m && ($deleted || $model::withoutGlobalScopes()->where('uuid', $uuid)->exists())) {
             return 0;

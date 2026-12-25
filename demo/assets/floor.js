@@ -17,8 +17,8 @@
   const QUICK_COMMENTS = ['без лука', 'острое', 'не острое', 'без зелени', 'без соли', 'соус отдельно', 'поменьше масла', 'с собой'];
   // следующий шаг отправки на кухню: новое → готовится → готово → подано
   const STEP = { new: ['cooking', 'Готовится'], cooking: ['ready', 'Готово'], ready: ['served', 'Подано'] };
-  const W = {
-    cfg: {},
+  // состояние одного входа: сотрудник вышел — всё забываем (см. stop)
+  const fresh = () => ({
     state: null,
     menu: null,
     menuVersion: null,
@@ -34,29 +34,45 @@
     mine: false,
     ready: {}, // заказ → сколько позиций было готово (сигнал о новой готовности)
     readyInit: false,
+    quiet: false, // «Готово» отметили на этом устройстве — сигнал не нужен
+    payAfterLoad: null, // открыть оплату, когда загрузится этот заказ
     poll: 5000,
     timer: null,
     pay: null,
     term: null, // оплата на терминале: { id, payment, timer }
     receipt: null,
-  };
+  });
+  const W = Object.assign({ cfg: {} }, fresh());
 
   R.floor = { start };
 
   function start(cfg) {
     W.cfg = Object.assign({ api: '/' + R.app, takeaway: false, terminal: false, mineFilter: false }, cfg || {});
-    W.mine = W.cfg.mineFilter ? R.local.get(R.app + ':mine', false) : false;
+    // слушатели — один раз на страницу: вход следующего сотрудника новых не добавляет
+    window.addEventListener('hashchange', () => { if (R.me) route(); });
+    R.onNetwork = (ok) => { R.$('#net').hidden = ok; R.set(R.$('#net'), 'Нет связи'); };
+    R.live = () => refresh();
+    R.onStop = stop;
     R.start(async (me) => {
+      W.mine = W.cfg.mineFilter ? R.local.get(R.app + ':mine', false) : false;
       W.poll = (me.poll_seconds || 5) * 1000;
       R.set(R.$('#who'), html`<span class="avatar sm ${me.employee.role}">${R.initials(me.employee.name)}</span><span>${R.firstName(me.employee.name)}</span>`);
-      R.onNetwork = (ok) => { R.$('#net').hidden = ok; R.set(R.$('#net'), 'Нет связи'); };
       R.keepAwake();
-      window.addEventListener('hashchange', route);
-      R.live = () => refresh();
       await loadMenu();
       await refresh();
-      route();
+      if (R.me === me) route();
     });
+  }
+
+  // сотрудник вышел: ни опроса, ни его заказа на экране
+  function stop() {
+    clearTimeout(W.timer);
+    termStop();
+    Object.assign(W, fresh());
+    R.set(R.$('#view'), html`<div class="boot">Загрузка…</div>`);
+    R.$('#bar').hidden = true;
+    R.$('#back').hidden = true;
+    ['#eyebrow', '#who', '#tabs'].forEach((sel) => R.set(R.$(sel), ''));
   }
 
   const api = (method, path, body, opts) => R.api(method, W.cfg.api + path, body, opts);
@@ -74,15 +90,22 @@
   }
 
   async function refresh() {
+    const me = R.me;
     clearTimeout(W.timer);
+    if (!me) return;
     try {
       W.state = await api('GET', '/state');
       R.syncClock(W.state.server_time);
       const menuChanged = W.state.menu_version !== W.menuVersion;
       if (menuChanged) await loadMenu();
+      if (R.me !== me) return; // сотрудник вышел, пока ждали ответа
       notifyReady();
-      if (W.orderId && !W.compose) {
-        try { W.order = (await api('GET', '/orders/' + W.orderId)).order; } catch (e) { if (e.status === 404) W.order = null; }
+      const id = W.orderId;
+      if (id && !W.compose) {
+        let order = W.order;
+        try { order = (await api('GET', '/orders/' + id)).order; } catch (e) { if (e.status === 404) order = null; }
+        if (R.me !== me) return;
+        if (W.orderId === id) W.order = order; // пока ждали, могли открыть другой заказ
       }
       if (!W.compose) rerender();
       // при наборе заказа перерисовываем только при смене меню (стоп-лист) и не во время ввода текста
@@ -91,6 +114,7 @@
     } catch (e) {
       if (e.status === 401) return;
     }
+    clearTimeout(W.timer); // следующий опрос — один, даже если обновлений шло несколько сразу
     W.timer = setTimeout(refresh, document.visibilityState === 'visible' ? W.poll : W.poll * 4);
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && R.me) refresh(); });
@@ -109,22 +133,22 @@
   // готовность с кухни: звук, вибрация и подсветка (свои заказы — в первую очередь)
   function notifyReady() {
     const now = {};
-    const fresh = [];
+    const done = [];
     const orders = W.state.tables.filter((t) => t.order).map((t) => Object.assign({ label: 'стол ' + t.name }, t.order))
       .concat((W.cfg.takeaway ? W.state.takeaway || [] : []).map((o) => Object.assign({ label: 'навынос № ' + o.number }, o)));
     orders.forEach((o) => {
       now[o.id] = o.ready_count || 0;
       const before = W.ready[o.id];
-      if (before !== undefined && now[o.id] > before) fresh.push(o);
+      if (before !== undefined && now[o.id] > before) done.push(o);
     });
     const firstLoad = !W.readyInit;
-    const quiet = W.quiet; // «Готово» отметили на этом устройстве — сигнал не нужен
+    const quiet = W.quiet;
     W.ready = now;
     W.readyInit = true;
     W.quiet = false;
-    if (firstLoad || quiet || !fresh.length) return;
-    const mine = fresh.filter((o) => o.waiter.id === R.me.employee.id);
-    R.toast('Готово: ' + (mine.length ? mine : fresh).map((o) => o.label).join(', '), 'ok');
+    if (firstLoad || quiet || !done.length) return;
+    const mine = done.filter((o) => o.waiter.id === R.me.employee.id);
+    R.toast('Готово: ' + (mine.length ? mine : done).map((o) => o.label).join(', '), 'ok');
     R.unlockAudio();
     R.beep('ready');
     if (navigator.vibrate) navigator.vibrate([120, 80, 120]);
@@ -733,7 +757,9 @@
     async cancelItem(el) {
       const item = W.order.items.find((i) => i.id === Number(el.dataset.id));
       if (!(await R.confirm('Отменить «' + item.name + '»?', item.status === 'new' ? 'Кухня получит чек отмены.' : 'Блюдо уже готовится или подано — отмена администратором.', 'Отменить позицию', true))) return;
-      orderAction(null, '/orders/' + W.orderId + '/items/' + item.id + '/cancel', {}, 'Позиция отменена');
+      // отменили последнюю позицию — сервер отменяет и заказ: столик свободен
+      orderAction(null, '/orders/' + W.orderId + '/items/' + item.id + '/cancel', {}, (res) => (res.order.status === 'cancelled' ? 'Блюд не осталось — заказ № ' + res.order.number + ' отменён' : 'Позиция отменена'))
+        .then(() => { if (W.order && W.order.status === 'cancelled') location.hash = W.order.type === 'takeaway' ? '#takeaway' : '#tables'; });
     },
     cancelOrder() {
       R.modal(html`<h2>Отменить заказ № ${W.order.number}?</h2><p class="sub">Заказ закроется без оплаты. Если блюда уже готовятся, отменить может только администратор.</p>
@@ -800,11 +826,11 @@
         try { termAccept(await api('POST', '/terminal/' + W.term.id + '/emulate', { result: el.dataset.result })); } catch (e) { R.fail(e); }
       });
     },
-    termAgain() { W.term = null; payDialog(true); },
-    termCash() { W.term = null; W.pay.method = 'cash'; payDialog(true); },
+    termAgain() { termStop(); payDialog(true); },
+    termCash() { termStop(); W.pay.method = 'cash'; payDialog(true); },
     termDone() {
       const o = W.order;
-      W.term = null;
+      termStop();
       R.closeModal();
       if (o) paid(o, true);
     },
@@ -824,7 +850,7 @@
 
   // оплата прошла: столик свободен / навынос — ждёт выдачи или закрыт
   function paid(o, quiet) {
-    W.term = null;
+    termStop();
     R.closeModal();
     if (!quiet) R.toast(o.payment === 'cash' && o.change ? 'Оплачено. Сдача: ' + R.sum(o.change) : o.status === 'paid' ? 'Заказ оплачен и закрыт' : 'Оплачено — выдайте заказ, когда он будет готов', 'ok');
     if (o.type === 'takeaway') location.hash = o.status === 'paid' ? '#takeaway' : '#order/' + o.id;
@@ -879,26 +905,30 @@
   }
 
   // ---------------------------------------------------------------- терминал: ожидание и результат
-  function termWatch(payment) {
-    clearTimeout(W.term && W.term.timer);
-    W.term = { id: payment.id, payment, timer: null };
-    if (payment.status === 'pending') W.term.timer = setTimeout(termPoll, 1500);
+  // Опрос один: таймер ставит только termWatch (прежний снимает), следующий запрос — после ответа на предыдущий.
+  function termStop() {
+    if (W.term) clearTimeout(W.term.timer);
+    W.term = null;
+  }
+  function termWatch(payment, pollMs) {
+    termStop();
+    const term = { id: payment.id, payment, timer: null };
+    W.term = term;
+    if (payment.status === 'pending') term.timer = setTimeout(() => termPoll(term), pollMs || 1500);
   }
   function termAccept(res) {
     W.order = res.order;
-    termWatch(res.payment);
-    if (res.payment.status === 'pending') W.term.timer = setTimeout(termPoll, res.poll_ms || 1500);
+    termWatch(res.payment, res.poll_ms);
     if (res.payment.status === 'approved') R.beep('ready');
     termDialog(true);
     if (res.payment.status !== 'pending') refresh();
   }
-  async function termPoll() {
-    if (!W.term) return;
-    if (!R.modalOpen()) { W.term = null; return; } // окно закрыли — оплата продолжается, вернуться можно из заказа
+  async function termPoll(term) {
     try {
-      termAccept(await api('GET', '/terminal/' + W.term.id));
+      const res = await api('GET', '/terminal/' + term.id);
+      if (W.term === term) termAccept(res); // пока ждали ответа, кассир мог отменить оплату — её результат новее
     } catch (e) {
-      if (W.term) W.term.timer = setTimeout(termPoll, 3000);
+      if (W.term === term) term.timer = setTimeout(() => termPoll(term), 3000);
     }
   }
   function termDialog(keep) {
@@ -922,9 +952,10 @@
     } else {
       const title = { declined: 'Оплата отклонена', cancelled: 'Оплата отменена', error: 'Ошибка терминала' }[t.status] || t.status_name;
       body = html`<div class="term-mark ${t.status === 'cancelled' ? 'muted' : 'bad'}">${t.status === 'cancelled' ? '–' : '✕'}</div><h3>${title}</h3>${amount}
-        <p class="sub">${t.message || ''} Заказ не закрыт — деньги не получены.</p>
+        <p class="sub">${t.message || ''} ${t.status === 'error' ? 'Заказ не закрыт. Прежде чем повторить, проверьте на терминале, не прошла ли оплата.' : 'Заказ не закрыт — деньги не получены.'}</p>
         <div class="form-actions" style="justify-content:center"><button class="btn btn-lg" data-act="termCash">Наличными</button><button class="btn btn-lg btn-primary" data-act="termAgain">Повторить картой</button></div>`;
     }
-    R.modal(html`<h2>Оплата картой · ${R.place(o)}</h2><p class="sub">Заказ № ${o.number}</p><div class="term" aria-live="polite">${body}</div>`, { focus: false, keep: !!keep });
+    R.modal(html`<h2>Оплата картой · ${R.place(o)}</h2><p class="sub">Заказ № ${o.number}</p><div class="term" aria-live="polite">${body}</div>`,
+    { focus: false, keep: !!keep, onClose: termStop }); // окно закрыли — оплата на терминале продолжается, вернуться можно из заказа
   }
 })();

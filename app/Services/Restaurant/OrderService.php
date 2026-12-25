@@ -272,11 +272,12 @@ class OrderService
      * поданным. Навынос можно оплатить заранее, пока блюда готовятся: заказ закроется, когда его выдадут гостю
      * (если всё уже выдано — закрывается сразу).
      * Повторная оплата уже оплаченного заказа возвращает его без второй продажи.
-     * Карта через терминал кассы — $terminal: оплату проводит TerminalService, когда терминал её подтвердил.
+     * Карта через терминал кассы — $terminal: оплату проводит TerminalService, когда терминал её подтвердил
+     * ($by может быть null: сотрудника удалили, пока гость платил, — деньги уже списаны, заказ закрывается без него).
      *
      * @return array{0: Order, 1: bool} [заказ, это повтор]
      */
-    public function pay(Employee $by, Order $order, string $payment, ?int $received, ?TerminalPayment $terminal = null): array
+    public function pay(?Employee $by, Order $order, string $payment, ?int $received, ?TerminalPayment $terminal = null): array
     {
         $this->ensureLocal();
 
@@ -308,7 +309,7 @@ class OrderService
 
             $sale = Sale::create([
                 'number' => $store->takeNumber('sale'),
-                'employee_id' => $order->waiter_id ?? $by->id,
+                'employee_id' => $order->waiter_id ?? $by?->id,
                 'customer' => mb_substr($order->place().' · заказ №'.$order->number, 0, 60),
                 'payment' => $payment,
                 'total' => $total,
@@ -342,7 +343,7 @@ class OrderService
             if ($order->isTakeaway()) {
                 $this->saveOrder($order, $by); // закроется, если всё уже выдано
             } else {
-                $order->fill(['status' => 'paid', 'closed_by' => $by->id])->save();
+                $order->fill(['status' => 'paid', 'closed_by' => $by?->id])->save();
             }
 
             return [$order, false];
@@ -375,11 +376,12 @@ class OrderService
     /**
      * Отменить позицию. Официант отменяет только то, что кухня ещё не начала; администратор — любую
      * неподанную или поданную (например, гость отказался). Кухня получает чек «ОТМЕНА».
+     * Отменили последнюю позицию — отменяется и сам заказ: пустой заказ нельзя оплатить, а столик он бы занимал.
      */
     public function cancelItem(Employee $by, OrderItem $item, ?string $reason): Order
     {
         $this->ensureLocal();
-        [$order, $toKitchen] = DB::transaction(function () use ($by, $item) {
+        [$order, $toKitchen] = DB::transaction(function () use ($by, $item, $reason) {
             Store::locked();
             $order = $this->lockOpen($item->order);
             $this->ensureChangeable($order);
@@ -392,8 +394,13 @@ class OrderService
             }
             $toKitchen = in_array($item->status, OrderItem::ON_BOARD, true) ? collect([clone $item]) : collect();
             $this->move($item, 'cancelled');
+            $order->refreshStatus();
+            if ($order->activeItems()->isEmpty()) {
+                $this->markCancelled($order, $by, $reason);
+            }
+            $order->save();
 
-            return [$this->saveOrder($order), $toKitchen];
+            return [$order, $toKitchen];
         });
         $this->printCancel($order, $toKitchen, $by, $reason);
 
@@ -421,18 +428,24 @@ class OrderService
                     $this->move($item, 'cancelled');
                 }
             }
-            $order->fill([
-                'status' => 'cancelled',
-                'cancelled_at' => now(),
-                'cancel_reason' => $this->clean($reason, 100),
-                'closed_by' => $by->id,
-            ])->save();
+            $this->markCancelled($order, $by, $reason);
+            $order->save();
 
             return [$order, $toKitchen];
         });
         $this->printCancel($order, $toKitchen, $by, $reason);
 
         return $order;
+    }
+
+    private function markCancelled(Order $order, Employee $by, ?string $reason): void
+    {
+        $order->fill([
+            'status' => 'cancelled',
+            'cancelled_at' => now(),
+            'cancel_reason' => $this->clean($reason, 100),
+            'closed_by' => $by->id,
+        ]);
     }
 
     /** Повторная печать кухонного чека отправки (из заказа у официанта, кассира или в админке). */

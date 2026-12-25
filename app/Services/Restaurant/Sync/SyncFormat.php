@@ -55,6 +55,27 @@ class SyncFormat
         return is_string($value) && Str::isUuid($value);
     }
 
+    /**
+     * Хеш PIN, который примет вход по PIN: bcrypt ($2y$) с разумной стоимостью. Другая строка роняла бы вход
+     * сотрудника ошибкой, а хеш со стоимостью 31 вешал бы сервер на проверке каждого PIN.
+     */
+    public static function isPinHash(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/^\$2y\$(0[4-9]|1[0-5])\$[.\/A-Za-z0-9]{53}$/D', $value) === 1;
+    }
+
+    /** Строка сотрудника, которую можно применить: роль из передаваемых (не владелец) и настоящий хеш PIN. */
+    public static function isStaffRow(array $r): bool
+    {
+        return in_array($r['role'] ?? null, self::STAFF_ROLES, true) && self::isPinHash($r['pin'] ?? null);
+    }
+
+    /** Строки одного справочника из пакета другого сервера: всё, что не запись, отбрасывается. */
+    public static function rows(array $data, string $key): array
+    {
+        return array_values(array_filter((array) ($data[$key] ?? []), 'is_array'));
+    }
+
     // ---------------------------------------------------------------- справочники → массив
 
     public static function categoryRow(Category $c): array
@@ -134,7 +155,7 @@ class SyncFormat
         $m->role = in_array($r['role'] ?? null, self::STAFF_ROLES, true) ? $r['role'] : 'waiter';
         $m->phone = self::str($r['phone'] ?? null, 20);
         $m->active = (bool) ($r['active'] ?? true);
-        if (is_string($r['pin'] ?? null) && $r['pin'] !== '') {
+        if (self::isPinHash($r['pin'] ?? null)) {
             $m->setRawAttributes(array_merge($m->getAttributes(), ['pin' => $r['pin']]));
         }
     }

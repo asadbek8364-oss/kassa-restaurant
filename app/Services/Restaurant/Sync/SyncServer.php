@@ -51,7 +51,7 @@ class SyncServer
             'categories' => $categories->map(fn ($c) => SyncFormat::categoryRow($c))->all(),
             'dishes' => Dish::withTrashed()->orderBy('id')->get()->map(fn ($d) => SyncFormat::dishRow($d, $categoryUuids))->all(),
             'tables' => Table::withTrashed()->orderBy('id')->get()->map(fn ($t) => SyncFormat::tableRow($t))->all(),
-            'staff' => Employee::whereNotNull('store_id')->whereIn('role', SyncFormat::STAFF_ROLES)->orderBy('id')->get()
+            'staff' => Employee::syncable()->whereIn('role', SyncFormat::STAFF_ROLES)->orderBy('id')->get()
                 ->map(fn ($e) => SyncFormat::staffRow($e))->all(),
         ];
     }
@@ -114,18 +114,20 @@ class SyncServer
             $result['master']['conflicts'][] = $uuid;
         };
 
-        foreach ((array) ($master['categories'] ?? []) as $r) {
+        foreach (SyncFormat::rows($master, 'categories') as $r) {
             $this->proposal(Category::class, $r, fn (Category $m) => SyncFormat::fillCategory($m, $r), $accept, $conflict);
         }
-        foreach ((array) ($master['dishes'] ?? []) as $r) {
+        foreach (SyncFormat::rows($master, 'dishes') as $r) {
             $this->proposal(Dish::class, $r, fn (Dish $m) => SyncFormat::fillDish($m, $r, $this->id(Category::class, $r['category_uuid'] ?? null, true)), $accept, $conflict);
         }
-        foreach ((array) ($master['tables'] ?? []) as $r) {
+        foreach (SyncFormat::rows($master, 'tables') as $r) {
             $this->proposal(Table::class, $r, fn (Table $m) => SyncFormat::fillTable($m, $r), $accept, $conflict);
         }
-        foreach ((array) ($master['staff'] ?? []) as $r) {
-            if (! in_array($r['role'] ?? null, SyncFormat::STAFF_ROLES, true) || ! is_string($r['pin'] ?? null)) {
-                $conflict((string) ($r['uuid'] ?? ''));
+        foreach (SyncFormat::rows($master, 'staff') as $r) {
+            if (! SyncFormat::isStaffRow($r)) {
+                if (SyncFormat::isUuid($r['uuid'] ?? null)) {
+                    $conflict($r['uuid']);
+                }
 
                 continue;
             }
@@ -151,6 +153,7 @@ class SyncServer
     /**
      * Правка справочника с локального сервера. Новая запись создаётся; существующая меняется, только если её версия
      * на онлайн-сервере та же, что видел локальный сервер; иначе — конфликт, побеждает онлайн-версия.
+     * Владелец онлайн-сервера сюда не попадает (Employee::syncable): его uuid в пакете — конфликт.
      */
     private function proposal(string $model, array $r, \Closure $fill, \Closure $accept, \Closure $conflict): void
     {
@@ -159,14 +162,14 @@ class SyncServer
             return;
         }
         $soft = $model !== Employee::class;
-        $query = $soft ? $model::withTrashed() : $model::query();
+        $query = $soft ? $model::withTrashed() : $model::syncable();
         /** @var Model|null $row */
         $row = $query->where('uuid', $uuid)->first();
         $deleted = (bool) ($r['deleted'] ?? false);
 
         if (! $row) {
             if ($model::withoutGlobalScopes()->where('uuid', $uuid)->exists()) {
-                $conflict($uuid); // такой uuid есть у другого ресторана
+                $conflict($uuid); // такой uuid есть у другого ресторана или у владельца
 
                 return;
             }

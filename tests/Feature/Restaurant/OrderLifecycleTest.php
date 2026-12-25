@@ -184,6 +184,36 @@ class OrderLifecycleTest extends TestCase
         $this->mark($order, 'ready')->assertForbidden();
     }
 
+    public function test_cancelling_the_last_item_cancels_the_order_and_frees_the_table(): void
+    {
+        $this->printerMode('browser');
+        $this->actAs($this->waiter);
+        $order = $this->openOrder($this->t1, [$this->line($this->plov, 2), $this->line($this->tea)])->json('order');
+        $cancel = fn (array $order, int $i, array $body = []) => $this->postJson("/api/restaurant/waiter/orders/{$order['id']}/items/{$order['items'][$i]['id']}/cancel", $body);
+
+        $cancel($order, 0)->assertOk()->assertJsonPath('order.status', 'new')->assertJsonPath('order.total', 8000);
+        $this->assertSame('busy', $this->tableState($this->t1)['status']);
+        $cancel($order, 1, ['reason' => 'Гости ушли'])->assertOk()
+            ->assertJsonPath('order.status', 'cancelled')->assertJsonPath('order.cancel_reason', 'Гости ушли');
+
+        // столик свободен, кухня получила чеки отмены на обе позиции, заказ — в отчёте как отменённый
+        $closed = Order::find($order['id']);
+        $this->assertSame([$this->waiter->id, true], [$closed->closed_by, $closed->cancelled_at !== null]);
+        $this->assertSame('free', $this->tableState($this->t1)['status']);
+        $this->assertSame(2, PrintJob::where('kind', 'cancel')->count());
+        $cancel($order, 1)->assertStatus(409);
+        $this->openOrder($this->t1, [$this->line($this->tea)])->assertCreated();
+        $this->actAs($this->admin);
+        $this->getJson('/api/restaurant/admin/reports')->assertJsonPath('summary.cancelled', 1);
+
+        // поданное остаётся в счёте: заказ открыт, пока его не оплатят
+        $this->actAs($this->waiter);
+        $served = $this->openOrder($this->t2, [$this->line($this->plov), $this->line($this->tea)])->json('order');
+        $this->mark($served, 'ready', ['item_ids' => [$served['items'][0]['id']]])->assertOk();
+        $this->postJson("/api/restaurant/waiter/orders/{$served['id']}/serve")->assertOk();
+        $cancel($served, 1)->assertOk()->assertJsonPath('order.status', 'served')->assertJsonPath('order.total', 45000);
+    }
+
     public function test_cancel_rules_for_waiter_and_admin(): void
     {
         $this->printerMode('browser');

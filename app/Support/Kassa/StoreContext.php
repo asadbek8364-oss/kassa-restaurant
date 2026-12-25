@@ -12,12 +12,14 @@ use Closure;
  */
 class StoreContext
 {
+    public const DEFAULT_NAME = 'Мой магазин';
+
     private ?Store $store = null;
 
     public function store(): Store
     {
         return $this->store ??= Store::query()->orderBy('id')->first()
-            ?? Store::create(['name' => 'Мой магазин']);
+            ?? Store::create(['name' => self::DEFAULT_NAME]);
     }
 
     public function id(): int

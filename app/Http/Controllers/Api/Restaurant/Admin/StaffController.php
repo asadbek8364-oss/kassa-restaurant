@@ -14,7 +14,8 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Сотрудники ресторана: администраторы, кассиры, официанты, повара и их PIN (правила PIN — как в кассе: простые запрещены).
- * Владелец общий для всех ресторанов и здесь не редактируется.
+ * Владелец общий для всех ресторанов и здесь не редактируется. Других администраторов меняет только владелец,
+ * себя администратор меняет сам. Смена PIN или роли закрывает прежние входы сотрудника (модель Employee).
  */
 class StaffController extends RestaurantController
 {
@@ -37,7 +38,7 @@ class StaffController extends RestaurantController
 
     public function update(Request $request, Employee $employee): JsonResponse
     {
-        $this->editable($employee);
+        $this->editable($request, $employee);
         $employee->update($this->data($request, pinRequired: false));
 
         return response()->json(['employee' => Presenter::staff($employee)]);
@@ -46,22 +47,23 @@ class StaffController extends RestaurantController
     /** Отключить или вернуть. Отключённый сразу теряет вход на всех устройствах. */
     public function toggle(Request $request, Employee $employee): JsonResponse
     {
-        $this->editable($employee);
+        $this->editable($request, $employee);
         if ($employee->id === $this->me($request)->id) {
             throw ValidationException::withMessages(['employee_id' => 'Нельзя отключить самого себя']);
         }
         $employee->update(['active' => ! $employee->active]);
-        if (! $employee->active) {
-            $employee->tokens()->delete();
-        }
 
         return response()->json(['employee' => Presenter::staff($employee)]);
     }
 
-    private function editable(Employee $employee): void
+    private function editable(Request $request, Employee $employee): void
     {
         if ($employee->isOwner()) {
             throw ValidationException::withMessages(['employee_id' => 'Владельца меняют в кассе: Ещё → Сотрудники']);
+        }
+        $me = $this->me($request);
+        if ($employee->role === 'admin' && ! $me->isOwner() && $employee->id !== $me->id) {
+            throw ValidationException::withMessages(['employee_id' => 'Другого администратора может изменить только владелец']);
         }
     }
 

@@ -4,6 +4,7 @@ namespace App\Models\Kassa;
 
 use App\Models\Restaurant\Concerns\SyncsFromOnline;
 use App\Support\Kassa\StoreContext;
+use App\Support\Restaurant\SyncGate;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -55,6 +56,24 @@ class Employee extends Model
                 $e->store_id = app(StoreContext::class)->id();
             }
         });
+        // Новый PIN, другая роль или отключение закрывают прежние входы сотрудника на всех устройствах —
+        // откуда бы ни пришла правка (касса, админка ресторана, синхронизация). Остаётся только вход,
+        // с которого сотрудник сам меняет свои данные; правка при синхронизации закрывает все.
+        static::updated(function (self $e) {
+            if ($e->wasChanged(['pin', 'role']) || ($e->wasChanged('active') && ! $e->active)) {
+                $current = SyncGate::applying() ? null : request()->attributes->get('kassa_token');
+                $e->tokens()->when($current, fn ($q) => $q->whereKeyNot($current->id))->delete();
+            }
+        });
+    }
+
+    /**
+     * Сотрудники, которые передаются между серверами. Владельцы видны в каждом магазине (kassa_store),
+     * но у каждого сервера они свои: синхронизация не отдаёт, не находит и не меняет их.
+     */
+    public function scopeSyncable(Builder $q): void
+    {
+        $q->whereNotNull('kassa_employees.store_id')->where('kassa_employees.role', '!=', 'owner');
     }
 
     public function isOwner(): bool

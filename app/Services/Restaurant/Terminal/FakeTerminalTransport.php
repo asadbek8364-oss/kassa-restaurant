@@ -2,6 +2,8 @@
 
 namespace App\Services\Restaurant\Terminal;
 
+use Closure;
+
 /**
  * Терминал для тестов без железа: отвечает заготовленными ответами по порядку, запоминает запросы,
  * может притворяться недоступным.
@@ -17,6 +19,9 @@ class FakeTerminalTransport implements TerminalTransport
     /** Если задано — каждый запрос падает с этим сообщением (терминал выключен). */
     public ?string $failWith = null;
 
+    /** Выполнится один раз, пока следующий запрос «в пути»: так тесты повторяют параллельный запрос с другого экрана. */
+    public ?Closure $meanwhile = null;
+
     public function reply(array ...$replies): static
     {
         $this->replies = array_merge($this->replies, $replies);
@@ -27,6 +32,10 @@ class FakeTerminalTransport implements TerminalTransport
     public function exchange(string $host, int $port, array $message, float $timeout): array
     {
         $this->sent[] = ['host' => $host, 'port' => $port, 'message' => $message];
+        if ($meanwhile = $this->meanwhile) {
+            $this->meanwhile = null;
+            $meanwhile();
+        }
         if ($this->failWith !== null) {
             throw new TerminalException($this->failWith);
         }
