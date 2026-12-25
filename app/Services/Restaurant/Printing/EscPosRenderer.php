@@ -22,10 +22,11 @@ class EscPosRenderer
 
     private const ALIGN = ['left' => 0, 'center' => 1, 'right' => 2];
 
-    /** Символы, которых нет в кодовых страницах принтера. */
+    /** Символы, которых нет в кодовых страницах принтера. Ў и ў в обеих есть, другие узбекские буквы — ближайшей русской. */
     private const REPLACE = [
         '«' => '"', '»' => '"', '„' => '"', '“' => '"', '”' => '"', '‘' => "'", '’' => "'", 'ʻ' => "'", 'ʼ' => "'",
         '—' => '-', '–' => '-', '−' => '-', '×' => 'x', '…' => '...', "\u{00A0}" => ' ', "\u{202F}" => ' ', '•' => '*',
+        'Қ' => 'К', 'қ' => 'к', 'Ғ' => 'Г', 'ғ' => 'г', 'Ҳ' => 'Х', 'ҳ' => 'х',
     ];
 
     public function render(array $document, string $codepage = 'cp866'): string
@@ -121,7 +122,8 @@ class EscPosRenderer
 
     public function encode(string $text, string $codepage): string
     {
-        $text = strtr($text, self::REPLACE);
+        // Управляющие байты в названии или комментарии принтер принял бы за команды (ESC, GS): открыть ящик, отрезать чек.
+        $text = preg_replace('/[\x00-\x1F\x7F]/', '', strtr($text, self::REPLACE));
         $encoding = $codepage === 'cp1251' ? 'Windows-1251' : 'CP866';
 
         return mb_convert_encoding($text, $encoding, 'UTF-8');

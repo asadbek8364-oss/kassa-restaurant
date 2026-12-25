@@ -88,8 +88,17 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
     }
 
+    /// Что открываем в других приложениях: сайты, звонок, письмо.
+    private static let externalSchemes: Set<String> = ["https", "http", "tel", "mailto"]
+
+    /// Своя страница — тот же сайт целиком: на другом порту этого сервера может работать другая программа.
     private func isKassa(_ url: URL?) -> Bool {
-        url?.scheme == "https" && url?.host == home.host
+        url?.scheme == "https" && url?.host == home.host && (url?.port ?? 443) == (home.port ?? 443)
+    }
+
+    private func isKassa(_ origin: WKSecurityOrigin) -> Bool {
+        let port = origin.port == 0 ? 443 : origin.port // 0 — обычный порт протокола
+        return origin.protocol == "https" && origin.host == home.host && port == (home.port ?? 443)
     }
 
     private func showOffline(_ message: String = OfflineView.defaultMessage) {
@@ -128,9 +137,13 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         if isKassa(url) || ["about", "blob", "data"].contains(url.scheme ?? "") {
             return decisionHandler(.allow)
         }
-        // Другие сайты, телефон, почта — в системные приложения, не внутри кассы.
+        // Другие сайты, телефон, почта — в системные приложения, не внутри кассы. Ссылки вложенных фреймов
+        // и остальные схемы не открываем: по ним страница могла бы запустить любое приложение телефона.
         decisionHandler(.cancel)
-        UIApplication.shared.open(url)
+        let fromPage = navigationAction.targetFrame?.isMainFrame ?? true // nil — ссылка просит новое окно
+        if fromPage && Self.externalSchemes.contains(url.scheme ?? "") {
+            UIApplication.shared.open(url)
+        }
     }
 
     func webView(
@@ -183,7 +196,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(origin.host == home.host && type == .camera ? .grant : .deny)
+        decisionHandler(isKassa(origin) && type == .camera ? .grant : .deny)
     }
 
     func webView(
@@ -197,11 +210,24 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         present(alert, animated: true)
     }
 
+    /// Без этого метода window.confirm() в странице молча отвечает «нет».
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        present(alert, animated: true)
+    }
+
     // MARK: - WKScriptMessageHandler — мост для страницы (см. NATIVE в public/kassa/app.js)
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
-              message.frameInfo.securityOrigin.host == home.host,
+              isKassa(message.frameInfo.securityOrigin),
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else { return }
         switch action {

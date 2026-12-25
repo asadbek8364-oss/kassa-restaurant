@@ -190,4 +190,24 @@ class PrintQueueTest extends TestCase
         $this->assertStringContainsString('ИТОГО'.str_repeat(' ', 32 - 5 - 7).'128 000', $text);
         $this->assertStringContainsString("Очень длинное\n", $text); // крупный шрифт — 16 символов в строке
     }
+
+    public function test_uzbek_letters_are_readable_on_the_receipt(): void
+    {
+        $doc = (new Receipt(48))->text('Қовурма лағмон, ҳасип, Ғижда, қўй гўшти, Ўзбек, Ҳолва')->toArray();
+        foreach (['cp866' => 'CP866', 'cp1251' => 'Windows-1251'] as $codepage => $encoding) {
+            $text = mb_convert_encoding((new EscPosRenderer)->render($doc, $codepage), 'UTF-8', $encoding);
+            $this->assertStringContainsString("Ковурма лагмон, хасип, Гижда, кўй гўшти, Ўзбек,\nХолва\n", $text);
+        }
+    }
+
+    public function test_text_cannot_send_commands_to_the_printer(): void
+    {
+        $evil = "Сомса\x1Bp\x00\x19\x19\x1DV\x00\x10\x14\x7F"; // открыть денежный ящик, отрезать чек
+        // из чужого текста на печать попадают только буквы; число пробелов в строке значения не имеет
+        $print = fn (string $name) => preg_replace('/ +/', ' ', (new EscPosRenderer)->render(
+            (new Receipt(48))->text($name)->row($name, $name)->toArray()
+        ));
+
+        $this->assertSame($print('СомсаpV'), $print($evil));
+    }
 }

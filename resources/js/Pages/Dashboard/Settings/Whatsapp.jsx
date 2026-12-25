@@ -110,6 +110,12 @@ export default function Whatsapp({ settings, waStatus }) {
                         </div>
                     )}
 
+                    {status.error && !status.connected && !status.starting && (
+                        <p className="mb-4 text-sm text-rose-600 dark:text-rose-400 break-words">
+                            Gagal terhubung: {status.error}
+                        </p>
+                    )}
+
                     {!status.connected && (
                         <button onClick={handleConnect} disabled={processing || status.starting}
                             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition-colors disabled:opacity-50">

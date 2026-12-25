@@ -41,7 +41,7 @@ npm start
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/start` | POST | Init Client WA, mulai QR generation |
-| `/status` | GET | `{connected, phone, qr, starting}` |
+| `/status` | GET | `{connected, phone, qr, starting, error}` — `error`: alasan koneksi terakhir gagal, tampil juga di halaman Settings |
 | `/send` | POST | Kirim pesan `{target, message}` |
 | `/disconnect` | POST | Hapus session + disconnect |
 
@@ -60,6 +60,10 @@ Di `CrmAutomationService@processCampaign()`:
 ## Catatan Teknis
 
 - Membutuhkan Chrome/Chromium di server (Puppeteer internal)
+- Jalankan service sebagai user biasa, bukan root: Chromium di bawah root (atau di sistem yang melarang user namespace)
+  tidak punya sandbox. Service tetap berjalan tanpa sandbox dan menulis peringatan di log
+- Chrome bawaan Puppeteer versinya tetap dan tidak ikut update keamanan. Lebih aman memakai Chrome dari sistem:
+  `PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable`
 - Session persistent via `LocalAuth` — tidak perlu scan ulang tiap restart
 - Rate limit: WhatsApp Web punya batas pengiriman, hindari >100 pesan berturut-turut
 - ToS: whatsapp-web.js menggunakan WhatsApp Web secara tidak resmi

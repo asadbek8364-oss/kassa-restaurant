@@ -5,7 +5,8 @@ const ESC = 0x1b;
 const GS = 0x1d;
 
 function textBytes(text) {
-    return Array.from(new TextEncoder().encode(text));
+    // Control bytes in a product name or a note would reach the printer as commands (ESC, GS); only "\n" stays.
+    return Array.from(new TextEncoder().encode(text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")));
 }
 
 function buildReceiptBytes(data, paperSize = "80mm") {

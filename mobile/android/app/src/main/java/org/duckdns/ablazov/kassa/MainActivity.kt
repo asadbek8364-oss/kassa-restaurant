@@ -182,7 +182,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isKassa(url: Uri?): Boolean = url != null && url.scheme == "https" && url.host == home.host
+    /** Своя страница — тот же сайт целиком: на другом порту этого сервера может работать другая программа. */
+    private fun isKassa(url: Uri?): Boolean =
+        url != null && url.scheme == "https" && url.host == home.host && httpsPort(url) == httpsPort(home)
+
+    private fun httpsPort(url: Uri): Int = if (url.port == -1) 443 else url.port
 
     private fun showOffline(message: String) {
         loadFailed = true
@@ -237,10 +241,13 @@ class MainActivity : ComponentActivity() {
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (isKassa(request.url)) return false
-            // Другие сайты, телефон, почта — в системные приложения, не внутри кассы.
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, request.url))
-            } catch (_: ActivityNotFoundException) {
+            // Другие сайты, телефон, почта — в системные приложения, не внутри кассы. Ссылки вложенных фреймов
+            // и остальные схемы не открываем: по ним страница могла бы запустить любое приложение телефона.
+            if (request.isForMainFrame && request.url.scheme in EXTERNAL_SCHEMES) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                } catch (_: ActivityNotFoundException) {
+                }
             }
             return true
         }
@@ -326,6 +333,7 @@ class MainActivity : ComponentActivity() {
         /** Копия очереди офлайн-чеков; commit() пишет на диск сразу, до возврата в страницу. */
         @JavascriptInterface
         fun saveQueue(json: String) {
+            if (json.length > MAX_QUEUE) return // такой очереди не бывает: она не поместилась бы и в localStorage страницы
             prefs.edit(commit = true) { putString(KEY_QUEUE, json) }
         }
 
@@ -335,5 +343,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val KEY_QUEUE = "offline_queue"
+        const val MAX_QUEUE = 5 * 1024 * 1024
+        val EXTERNAL_SCHEMES = setOf("https", "http", "tel", "mailto")
     }
 }
