@@ -36,6 +36,8 @@
     qr: { name: 'QR', icon: 'qr' },
   };
   const ROLES = { owner: 'Владелец', seller: 'Продавец', admin: 'Администратор', waiter: 'Официант', cashier: 'Кассир', cook: 'Повар' };
+  // в версии для Cloudflare «Ресторан» — отдельная установка: официанту, кассиру и повару в этой «Кассе» делать нечего
+  const FORM_ROLES = PIN_FIELD ? ['owner', 'seller', 'admin'] : Object.keys(ROLES);
   const REASONS = ['Брак', 'Не подошёл', 'Передумал', 'Другое'];
   const PERIODS = { today: 'Сегодня', week: 'Неделя', month: 'Месяц', all: 'Всё время' };
   const SORTS = [
@@ -2139,7 +2141,7 @@
     openSheet(html`${sheetHead(e ? 'Изменить сотрудника' : 'Новый сотрудник', e ? '' : 'Сотрудник входит в кассу по своему PIN')}
       <form class="sheet-body" data-submit="saveEmp" data-id="${e ? e.id : ''}" novalidate>
         <div class="field"><label for="ef-name">Имя и фамилия</label><input class="input" id="ef-name" name="name" maxlength="60" autocomplete="off" value="${v.name}" placeholder="Например, Мадина Алиева"></div>
-        <div class="field"><label for="ef-role">Роль</label><select class="select" id="ef-role" name="role">${Object.entries(ROLES).map(([k, l]) => html`<option value="${k}"${raw(v.role === k ? ' selected' : '')}>${l}</option>`)}</select></div>
+        <div class="field"><label for="ef-role">Роль</label><select class="select" id="ef-role" name="role">${Object.entries(ROLES).filter(([k]) => FORM_ROLES.includes(k) || k === v.role).map(([k, l]) => html`<option value="${k}"${raw(v.role === k ? ' selected' : '')}>${l}</option>`)}</select></div>
         <div class="field"><label for="ef-phone">Телефон</label><input class="input" id="ef-phone" name="phone" type="tel" maxlength="20" autocomplete="off" value="${v.phone || ''}"></div>
         <div class="field"><label for="ef-pin">${e ? 'Новый PIN (если нужно сменить)' : 'PIN для входа, 4–6 цифр'}</label><input class="input" id="ef-pin" name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
         <p class="err" id="ef-err" role="alert"></p>

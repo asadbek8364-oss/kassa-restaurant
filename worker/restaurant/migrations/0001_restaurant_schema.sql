@@ -22,10 +22,10 @@ CREATE TABLE IF NOT EXISTS kassa_employees (
     name TEXT NOT NULL,
     role TEXT NOT NULL, -- owner | seller | admin | waiter | cashier | cook
     phone TEXT,
-    pin TEXT NOT NULL, -- PBKDF2-хеш, открытый PIN не хранится
+    pin TEXT NOT NULL, -- хеш: PBKDF2, у пришедших с сервера Laravel — bcrypt; открытый PIN не хранится
     active INTEGER NOT NULL DEFAULT 1,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE SET NULL, -- NULL у владельцев
-    uuid TEXT UNIQUE, -- для синхронизации справочников
+    uuid TEXT, -- для синхронизации справочников
     version INTEGER NOT NULL DEFAULT 1,
     synced_at TEXT,
     created_at TEXT,
@@ -43,13 +43,6 @@ CREATE TABLE IF NOT EXISTS kassa_tokens (
     updated_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS kassa_login_attempts (
-    employee_id INTEGER PRIMARY KEY REFERENCES kassa_employees(id) ON DELETE CASCADE,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    window_start TEXT NOT NULL,
-    locked_until TEXT
-);
-
 CREATE TABLE IF NOT EXISTS kassa_products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -60,7 +53,7 @@ CREATE TABLE IF NOT EXISTS kassa_products (
     stock INTEGER NOT NULL DEFAULT 0,
     min_stock INTEGER NOT NULL DEFAULT 0,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     created_at TEXT,
     updated_at TEXT,
     UNIQUE (store_id, barcode)
@@ -76,11 +69,11 @@ CREATE TABLE IF NOT EXISTS kassa_sales (
     cost_total INTEGER NOT NULL,
     received INTEGER,
     change_amount INTEGER NOT NULL DEFAULT 0,
-    client_uuid TEXT UNIQUE, -- идемпотентность офлайн-чеков (уникален глобально, как в Laravel)
+    client_uuid TEXT, -- номер офлайн-чека на устройстве: повторная отправка не создаёт второй чек
     synced_at TEXT, -- когда офлайн-чек дошёл до сервера; NULL у обычных чеков
     client_total INTEGER, -- сумма на устройстве у офлайн-чека
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     cloud_synced_at TEXT, -- когда чек ушёл на онлайн-сервер ресторана
     created_at TEXT,
     updated_at TEXT,
@@ -97,7 +90,7 @@ CREATE TABLE IF NOT EXISTS kassa_sale_items (
     cost INTEGER NOT NULL,
     shortage INTEGER NOT NULL DEFAULT 0,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE
+    uuid TEXT
 );
 
 CREATE TABLE IF NOT EXISTS kassa_returns (
@@ -110,7 +103,7 @@ CREATE TABLE IF NOT EXISTS kassa_returns (
     total INTEGER NOT NULL,
     cost_total INTEGER NOT NULL,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     cloud_synced_at TEXT,
     created_at TEXT,
     updated_at TEXT,
@@ -136,7 +129,7 @@ CREATE TABLE IF NOT EXISTS kassa_incomes (
     supplier TEXT,
     total INTEGER NOT NULL,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     cloud_synced_at TEXT,
     created_at TEXT,
     updated_at TEXT,
@@ -158,7 +151,7 @@ CREATE TABLE IF NOT EXISTS kassa_audits (
     number INTEGER NOT NULL,
     employee_id INTEGER REFERENCES kassa_employees(id) ON DELETE SET NULL,
     store_id INTEGER REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     cloud_synced_at TEXT,
     created_at TEXT,
     updated_at TEXT,
@@ -206,7 +199,7 @@ CREATE TABLE IF NOT EXISTS restaurant_settings (
 CREATE TABLE IF NOT EXISTS restaurant_tables (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     store_id INTEGER NOT NULL REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     synced_at TEXT,
     name TEXT NOT NULL,
@@ -221,7 +214,7 @@ CREATE TABLE IF NOT EXISTS restaurant_tables (
 CREATE TABLE IF NOT EXISTS restaurant_categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     store_id INTEGER NOT NULL REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     synced_at TEXT,
     name TEXT NOT NULL,
@@ -234,7 +227,7 @@ CREATE TABLE IF NOT EXISTS restaurant_categories (
 CREATE TABLE IF NOT EXISTS restaurant_dishes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     store_id INTEGER NOT NULL REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     synced_at TEXT,
     category_id INTEGER REFERENCES restaurant_categories(id) ON DELETE SET NULL,
@@ -252,7 +245,7 @@ CREATE TABLE IF NOT EXISTS restaurant_dishes (
 CREATE TABLE IF NOT EXISTS restaurant_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     store_id INTEGER NOT NULL REFERENCES kassa_stores(id) ON DELETE CASCADE,
-    uuid TEXT UNIQUE,
+    uuid TEXT,
     number INTEGER NOT NULL,
     type TEXT NOT NULL DEFAULT 'table', -- table | takeaway
     table_id INTEGER REFERENCES restaurant_tables(id) ON DELETE SET NULL,
@@ -285,7 +278,7 @@ CREATE TABLE IF NOT EXISTS restaurant_kitchen_tickets (
     batch INTEGER NOT NULL DEFAULT 1,
     employee_id INTEGER REFERENCES kassa_employees(id) ON DELETE SET NULL,
     comment TEXT,
-    client_uuid TEXT UNIQUE, -- идемпотентность отправки заказа на кухню
+    client_uuid TEXT, -- идемпотентность отправки заказа на кухню
     sent_at TEXT NOT NULL,
     created_at TEXT,
     updated_at TEXT,

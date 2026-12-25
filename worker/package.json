@@ -7,9 +7,9 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "npm run test:kassa && npm run test:restaurant",
-    "test:kassa": "node --test --test-concurrency=1 \"kassa/test/*.test.mjs\"",
-    "test:restaurant": "node --test --test-concurrency=1 \"restaurant/test/*.test.mjs\""
+    "test": "node --test \"kassa/test/*.test.mjs\" \"restaurant/test/*.test.mjs\"",
+    "test:kassa": "node --test \"kassa/test/*.test.mjs\"",
+    "test:restaurant": "node --test \"restaurant/test/*.test.mjs\""
   },
   "devDependencies": {
     "wrangler": "4.177.0"

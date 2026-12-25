@@ -1,3 +1,4 @@
+import { PinGuard, hashPin, isPinHash } from "../../shared/pin.js";
 import { ASSET_VERSION } from "./site-version.js";
 var PAYMENTS = ["cash", "card", "qr"];
 var CATEGORIES = ["chargers", "cables", "cases", "screen", "audio", "accessories"];
@@ -8,8 +9,6 @@ var STORE_SUMMARY_PERIODS = ["today", "week", "month"];
 var OPENING_SUPPLIER = "Начальный остаток";
 var MAX_STORES = 20;
 var TOKEN_TTL_DAYS = 30;
-var MAX_PIN_ATTEMPTS = 5;
-var PIN_LOCK_SECONDS = 900;
 var OFFLINE_MAX_AGE_DAYS = 30;
 var FC = { HISTORY_DAYS: 28, HORIZON_DAYS: 14, MIN_TREND_DAYS: 14, TREND_CAP: 0.5, THRESHOLDS: [3, 7, 14], DEAD_DAYS: [30, 60, 90], DEFAULT_THRESHOLD: 7, DEFAULT_DEAD_DAYS: 30 };
 var pad2 = (n) => String(n).padStart(2, "0");
@@ -86,41 +85,9 @@ function randomToken(len = 48) {
   }
   return out;
 }
-/** UUID, однозначно выведенный из строки: чек заказа получает uuid по uuid заказа — повторная оплата не создаст второй чек. */
-async function derivedUuid(text) {
-  const h = await sha256Hex(text);
-  const variant = (8 + parseInt(h[16], 16) % 4).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-var b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
-var unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function pbkdf2(pin, salt, iterations) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
-  return crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
-}
-async function hashPin(pin) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iterations = 1e5;
-  const hash = await pbkdf2(String(pin), salt, iterations);
-  return `pbkdf2$${iterations}$${b64(salt)}$${b64(hash)}`;
-}
-async function verifyPin(pin, stored) {
-  try {
-    const [kind, iter, saltB64, hashB64] = String(stored).split("$");
-    if (kind !== "pbkdf2") return false;
-    const expected = unb64(hashB64);
-    const actual = new Uint8Array(await pbkdf2(String(pin), unb64(saltB64), Number(iter)));
-    if (actual.length !== expected.length) return false;
-    let diff = 0;
-    for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
-    return diff === 0;
-  } catch {
-    return false;
-  }
 }
 function hashEquals(a, b) {
   const x = new TextEncoder().encode(String(a));
@@ -175,10 +142,11 @@ var ValidationError = class extends Error {
   }
 };
 var HttpError = class extends Error {
-  constructor(status, message, extra = null) {
+  constructor(status, message, extra = null, headers = null) {
     super(message);
     this.status = status;
     this.extra = extra;
+    this.headers = headers;
   }
 };
 var fail = (field, message) => {
@@ -487,6 +455,9 @@ var Db = class {
     return this.d1.batch(list.map(([sql, binds]) => this.stmt(sql, binds || [])));
   }
 };
+/** Список значений — одним параметром: в запросе D1 не больше 100 параметров, а в чеке или инвентаризации строк бывает больше. */
+var J = (list) => JSON.stringify(list);
+var IN_JSON = "(SELECT value FROM json_each(?))";
 /** Ошибка ограничения SQLite (UNIQUE / NOT NULL): пакет D1 откатился целиком. */
 var isConstraintError = (e) => /constraint failed/i.test(String(e && e.message || e));
 var P = {
@@ -512,7 +483,7 @@ var timezoneOf = (env) => env.KASSA_TIMEZONE || "Asia/Tashkent";
 function deployModeOf(env) {
   return env && env.DEPLOY_MODE === "online" ? "online" : "local";
 }
-/** Демо-воркер (restaurant-demo): своя база с демо-данными, простые PIN, подсказка на экране входа. */
+/** Демо (DEMO=1): своя база с демо-данными, простые PIN, подсказка на экране входа. */
 var isDemoEnv = (env) => !!env && (env.DEMO === "1" || env.DEMO === "true");
 var DEMO_HINT = "Демо: администратор — PIN 1111, официант — 2222, повар — 3333, кассир — 4444";
 function deployModeName(mode) {
@@ -556,18 +527,28 @@ var Ctx = class {
 async function storeById(db, id) {
   return id ? db.first("SELECT * FROM kassa_stores WHERE id = ?", Number(id)) : null;
 }
+var DEFAULT_STORE = "Мой магазин";
+var firstStore = (db) => db.first("SELECT * FROM kassa_stores ORDER BY id LIMIT 1");
+/** Первый ресторан базы. Создают его только мастер первой настройки и локальный сервер с верным sync-токеном. */
 async function firstStoreOrCreate(db) {
-  let s = await db.first("SELECT * FROM kassa_stores ORDER BY id LIMIT 1");
-  if (!s) {
-    const t = nowDb();
-    const r = await db.run("INSERT INTO kassa_stores (name, created_at, updated_at) VALUES (?, ?, ?)", "Мой магазин", t, t);
-    s = await db.first("SELECT * FROM kassa_stores WHERE id = ?", r.lastRowId);
-  }
-  return s;
+  const first = await firstStore(db);
+  if (first) return first;
+  const t = nowDb();
+  await db.run(
+    "INSERT INTO kassa_stores (name, created_at, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kassa_stores)",
+    DEFAULT_STORE,
+    t,
+    t
+  );
+  return firstStore(db);
 }
-async function storeFor(db, id) {
+/**
+ * Ресторан экрана входа: по id, который помнит устройство, или первый. В пустой базе — null: посторонний,
+ * открывший страницу, ничего в ней не создаёт.
+ */
+async function entryStore(db, id) {
   const found = isIntLike(id) ? await storeById(db, id) : null;
-  return found || firstStoreOrCreate(db);
+  return found ?? firstStore(db);
 }
 async function takeNumber(db, storeId, kind) {
   const col = { sale: "next_sale_no", return: "next_return_no", income: "next_income_no", audit: "next_audit_no", order: "next_order_no" }[kind];
@@ -580,15 +561,14 @@ var saleIsOffline = (s) => s.synced_at !== null && s.synced_at !== void 0;
 async function saleAgg(db, saleIds) {
   const out = /* @__PURE__ */ new Map();
   if (!saleIds.length) return out;
-  const ph = saleIds.map(() => "?").join(",");
   const items = await db.all(
-    `SELECT sale_id, COALESCE(SUM( qty ),0) AS units, COALESCE(SUM( shortage ),0) AS shortage FROM kassa_sale_items WHERE sale_id IN (${ph}) GROUP BY sale_id`,
-    ...saleIds
+    `SELECT sale_id, COALESCE(SUM( qty ),0) AS units, COALESCE(SUM( shortage ),0) AS shortage FROM kassa_sale_items WHERE sale_id IN ${IN_JSON} GROUP BY sale_id`,
+    J(saleIds)
   );
   for (const r of items) out.set(r.sale_id, { units: Number(r.units), shortage: Number(r.shortage) });
   const refs = await db.all(
-    `SELECT sale_id, COUNT(*) AS c FROM kassa_returns WHERE sale_id IN (${ph}) GROUP BY sale_id`,
-    ...saleIds
+    `SELECT sale_id, COUNT(*) AS c FROM kassa_returns WHERE sale_id IN ${IN_JSON} GROUP BY sale_id`,
+    J(saleIds)
   );
   for (const r of refs) {
     const e = out.get(r.sale_id) || { units: 0, shortage: 0 };
@@ -621,10 +601,9 @@ async function saleFull(ctx, s) {
   const itemIds = items.map((i) => i.id);
   const returned = /* @__PURE__ */ new Map();
   if (itemIds.length) {
-    const ph = itemIds.map(() => "?").join(",");
     const rows = await ctx.db.all(
-      `SELECT sale_item_id, COALESCE(SUM(qty),0) AS q FROM kassa_return_items WHERE sale_item_id IN (${ph}) GROUP BY sale_item_id`,
-      ...itemIds
+      `SELECT sale_item_id, COALESCE(SUM(qty),0) AS q FROM kassa_return_items WHERE sale_item_id IN ${IN_JSON} GROUP BY sale_item_id`,
+      J(itemIds)
     );
     for (const r of rows) returned.set(r.sale_item_id, Number(r.q));
   }
@@ -729,16 +708,21 @@ function sumBy(lines, key, field) {
   return out;
 }
 var isUniqueViolation = (e) => /UNIQUE constraint failed/i.test(String(e && e.message));
+/** Чек с этим client_uuid в текущем магазине (в другом магазине такой же номер — другой чек). */
+var saleByClientUuid = (ctx, uuid) => ctx.db.first("SELECT * FROM kassa_sales WHERE store_id = ? AND client_uuid = ?", ctx.storeId, uuid);
+/** Товары текущего магазина по id: id → товар. */
+async function productsById(ctx, ids) {
+  const rows = await ctx.db.all(`SELECT * FROM kassa_products WHERE store_id = ? AND id IN ${IN_JSON}`, ctx.storeId, J(ids));
+  return new Map(rows.map((p) => [p.id, p]));
+}
 async function svcSell(ctx, by, lines, payment, customer, received, clientUuid = null) {
   if (clientUuid) {
-    const existing = await ctx.db.first("SELECT * FROM kassa_sales WHERE client_uuid = ? AND store_id = ?", clientUuid, ctx.storeId);
+    const existing = await saleByClientUuid(ctx, clientUuid);
     if (existing) return { sale: existing, products: [], replay: true };
   }
   const wanted = sumBy(lines, "product_id", "qty");
   const ids = [...wanted.keys()];
-  const ph = ids.map(() => "?").join(",");
-  const rows = await ctx.db.all(`SELECT * FROM kassa_products WHERE store_id = ? AND id IN (${ph})`, ctx.storeId, ...ids);
-  const products = new Map(rows.map((p) => [p.id, p]));
+  const products = await productsById(ctx, ids);
   let total = 0, cost = 0;
   for (const [id, qty] of wanted) {
     const p = products.get(id);
@@ -787,11 +771,10 @@ async function svcSell(ctx, by, lines, payment, customer, received, clientUuid =
     }
     await ctx.db.batchWrite(writes);
     const sale = await ctx.db.first("SELECT * FROM kassa_sales WHERE id = ?", saleId);
-    const changed = await ctx.db.all(`SELECT * FROM kassa_products WHERE id IN (${ph})`, ...ids);
-    return { sale, products: changed, replay: false };
+    return { sale, products: [...(await productsById(ctx, ids)).values()], replay: false };
   } catch (e) {
     if (clientUuid && isUniqueViolation(e)) {
-      const existing = await ctx.db.first("SELECT * FROM kassa_sales WHERE client_uuid = ?", clientUuid);
+      const existing = await saleByClientUuid(ctx, clientUuid);
       if (existing) return { sale: existing, products: [], replay: true };
     }
     throw e;
@@ -805,7 +788,7 @@ function offlineTime(value) {
 }
 async function svcSyncOffline(ctx, by, data) {
   const uuid = data.client_uuid;
-  const existing = await ctx.db.first("SELECT * FROM kassa_sales WHERE client_uuid = ?", uuid);
+  const existing = await saleByClientUuid(ctx, uuid);
   if (existing) return { sale: existing, products: [], replay: true };
   const lines = /* @__PURE__ */ new Map();
   for (const l of data.items) {
@@ -816,9 +799,7 @@ async function svcSyncOffline(ctx, by, data) {
   }
   const soldAt = offlineTime(data.sold_at ?? null);
   const ids = [...lines.keys()];
-  const ph = ids.map(() => "?").join(",");
-  const rows = ids.length ? await ctx.db.all(`SELECT * FROM kassa_products WHERE store_id = ? AND id IN (${ph})`, ctx.storeId, ...ids) : [];
-  const products = new Map(rows.map((p) => [p.id, p]));
+  const products = await productsById(ctx, ids);
   const itemRows = [];
   let total = 0, cost = 0;
   for (const [id, l] of lines) {
@@ -868,11 +849,10 @@ async function svcSyncOffline(ctx, by, data) {
     }
     await ctx.db.batchWrite(writes);
     const sale = await ctx.db.first("SELECT * FROM kassa_sales WHERE id = ?", saleId);
-    const changed = ids.length ? await ctx.db.all(`SELECT * FROM kassa_products WHERE id IN (${ph})`, ...ids) : [];
-    return { sale, products: changed, replay: false };
+    return { sale, products: [...(await productsById(ctx, ids)).values()], replay: false };
   } catch (e) {
     if (isUniqueViolation(e)) {
-      const ex = await ctx.db.first("SELECT * FROM kassa_sales WHERE client_uuid = ?", uuid);
+      const ex = await saleByClientUuid(ctx, uuid);
       if (ex) return { sale: ex, products: [], replay: true };
     }
     throw e;
@@ -880,13 +860,12 @@ async function svcSyncOffline(ctx, by, data) {
 }
 async function svcRefund(ctx, by, sale, lines, reason) {
   const wanted = sumBy(lines, "sale_item_id", "qty");
-  const ids = [...wanted.keys()];
-  const ph = ids.map(() => "?").join(",");
-  const itemRows = await ctx.db.all(`SELECT * FROM kassa_sale_items WHERE sale_id = ? AND id IN (${ph})`, sale.id, ...ids);
+  const ids = J([...wanted.keys()]);
+  const itemRows = await ctx.db.all(`SELECT * FROM kassa_sale_items WHERE sale_id = ? AND id IN ${IN_JSON}`, sale.id, ids);
   const items = new Map(itemRows.map((i) => [i.id, i]));
   const returnedRows = await ctx.db.all(
-    `SELECT sale_item_id, COALESCE(SUM(qty),0) AS q FROM kassa_return_items WHERE sale_item_id IN (${ph}) GROUP BY sale_item_id`,
-    ...ids
+    `SELECT sale_item_id, COALESCE(SUM(qty),0) AS q FROM kassa_return_items WHERE sale_item_id IN ${IN_JSON} GROUP BY sale_item_id`,
+    ids
   );
   const returned = new Map(returnedRows.map((r) => [r.sale_item_id, Number(r.q)]));
   let total = 0, cost = 0;
@@ -931,17 +910,14 @@ async function svcRefund(ctx, by, sale, lines, reason) {
   }
   await ctx.db.batchWrite(writes);
   const refund = await ctx.db.first("SELECT * FROM kassa_returns WHERE id = ?", refundId);
-  const changed = productIds.size ? await ctx.db.all(`SELECT * FROM kassa_products WHERE id IN (${[...productIds].map(() => "?").join(",")})`, ...productIds) : [];
-  return { refund, products: changed };
+  return { refund, products: [...(await productsById(ctx, [...productIds])).values()] };
 }
 async function svcReceive(ctx, by, supplier, lines) {
   const qty = sumBy(lines, "product_id", "qty");
   const cost = /* @__PURE__ */ new Map();
   for (const l of lines) cost.set(Number(l.product_id), Number(l.cost));
   const ids = [...qty.keys()];
-  const ph = ids.map(() => "?").join(",");
-  const rows = await ctx.db.all(`SELECT * FROM kassa_products WHERE store_id = ? AND id IN (${ph})`, ctx.storeId, ...ids);
-  const products = new Map(rows.map((p) => [p.id, p]));
+  const products = await productsById(ctx, ids);
   for (const id of ids) {
     if (!products.get(id)) fail("items", "Товар удалён из каталога — уберите его из прихода");
   }
@@ -976,16 +952,13 @@ async function svcReceive(ctx, by, supplier, lines) {
   }
   await ctx.db.batchWrite(writes);
   const income = await ctx.db.first("SELECT * FROM kassa_incomes WHERE id = ?", incomeId);
-  const changed = await ctx.db.all(`SELECT * FROM kassa_products WHERE id IN (${ph})`, ...ids);
-  return { income, products: changed };
+  return { income, products: [...(await productsById(ctx, ids)).values()] };
 }
 async function svcAudit(ctx, by, counts) {
   const actual = /* @__PURE__ */ new Map();
   for (const c of counts) actual.set(Number(c.product_id), Number(c.actual));
   const ids = [...actual.keys()];
-  const ph = ids.map(() => "?").join(",");
-  const rows = await ctx.db.all(`SELECT * FROM kassa_products WHERE store_id = ? AND id IN (${ph})`, ctx.storeId, ...ids);
-  const products = new Map(rows.map((p) => [p.id, p]));
+  const products = await productsById(ctx, ids);
   const t = nowDb();
   const number = await takeNumber(ctx.db, ctx.storeId, "audit");
   const ins = await ctx.db.run(
@@ -1010,8 +983,7 @@ async function svcAudit(ctx, by, counts) {
   }
   await ctx.db.batchWrite(writes);
   const audit = await ctx.db.first("SELECT * FROM kassa_audits WHERE id = ?", auditId);
-  const changed = await ctx.db.all(`SELECT * FROM kassa_products WHERE id IN (${ph})`, ...ids);
-  return { audit, products: changed };
+  return { audit, products: [...(await productsById(ctx, ids)).values()] };
 }
 async function svcCreateProduct(ctx, by, data, openingStock) {
   const t = nowDb();
@@ -1620,10 +1592,23 @@ async function fcOverview(ctx, threshold = FC.DEFAULT_THRESHOLD, deadDays = FC.D
     dead_frozen: r.totals.dead_frozen
   };
 }
-var json = (data, status = 200) => new Response(JSON.stringify(data), {
+var json = (data, status = 200, headers = null) => new Response(JSON.stringify(data), {
   status,
-  headers: { "Content-Type": "application/json" }
+  headers: { "Content-Type": "application/json", ...headers }
 });
+/** Лимиты запросов в минуту (те же, что у серверной версии) — привязки Workers Rate Limiting из wrangler.jsonc. */
+var LIMITERS = { public: "LIMIT_PUBLIC", setup: "LIMIT_SETUP", login: "LIMIT_LOGIN", api: "LIMIT_API", sync: "LIMIT_SYNC" };
+/** who — чьи запросы считаются вместе. Без привязки в настройках воркера лимита нет. */
+async function rateLimit(ctx, group, who) {
+  const binding = ctx.env[LIMITERS[group]];
+  if (!binding || typeof binding.limit !== "function") return;
+  const { success } = await binding.limit({ key: await sha256Hex(`${group}|${who}`) });
+  if (!success) throw new HttpError(429, "Слишком много запросов. Подождите минуту и повторите", null, { "Retry-After": "60" });
+}
+/** Вход на знакомом устройстве сотрудника считается отдельно: чужие запросы с того же адреса ему не мешают. */
+var rateLimitLogin = async (ctx, body) => rateLimit(ctx, "login", await ctx.guard.caller(Number(body.employee_id)));
+/** Запросы вошедшего сотрудника — по его токену (проверен в authenticate). */
+var rateLimitApi = (ctx, req) => rateLimit(ctx, "api", req.headers.get("Authorization"));
 /**
  * Как глобальные middleware Laravel TrimStrings и ConvertEmptyStringsToNull: у строк запроса убираются пробелы
  * по краям (кроме паролей), пустая строка становится null.
@@ -1662,20 +1647,33 @@ function setupState(env) {
 }
 var SETUP_CODE_HINT = "Он задан в секрете KASSA_SETUP_CODE этого воркера в Cloudflare. Нужен один раз.";
 var SETUP_CLOSED_HINT = "задайте этому воркеру секрет KASSA_SETUP_CODE — в панели Cloudflare или командой wrangler secret put";
-async function issueSession(ctx, employee, store, status = 200) {
-  const plain = randomToken(48);
+/** Новый вход: токен (в базе — только его хэш) и cookie, по которой узнаётся устройство сотрудника (PinGuard). */
+async function openSession(ctx, employee, store) {
+  const token = randomToken(48);
   const t = nowDb();
   await ctx.db.run(
     "INSERT INTO kassa_tokens (employee_id, store_id, token_hash, last_used_at, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     employee.id,
     store.id,
-    await sha256Hex(plain),
+    await sha256Hex(token),
     t,
     fmtDb(nowMs() + TOKEN_TTL_DAYS * 864e5),
     t,
     t
   );
-  return json({ token: plain, employee: P.employee(employee), store: P.store(store) }, status);
+  return { token, headers: { "Set-Cookie": await ctx.guard.remember(employee.id) } };
+}
+async function issueSession(ctx, employee, store, status = 200) {
+  const { token, headers } = await openSession(ctx, employee, store);
+  return json({ token, employee: P.employee(employee), store: P.store(store) }, status, headers);
+}
+/** Сотрудник по PIN. Неверные PIN считает PinGuard: посторонний закрывает вход себе, а не сотруднику. */
+async function pinLogin(ctx, data) {
+  const employee = await ctx.db.first("SELECT * FROM kassa_employees WHERE id = ? AND active = 1", data.employee_id);
+  const { ok, wait } = await ctx.guard.verify(employee, String(data.pin));
+  if (wait) throw new HttpError(429, `Слишком много попыток. Попробуйте через ${wait} сек.`);
+  if (!ok) fail("pin", "Неверный PIN");
+  return employee;
 }
 async function authenticate(ctx, req) {
   const auth = req.headers.get("Authorization") || "";
@@ -1711,7 +1709,7 @@ function requireOwner(ctx) {
   if (ctx.employee.role !== "owner") throw new HttpError(403, "Это доступно только владельцу магазина");
 }
 async function hOptions(ctx, url) {
-  const store = await storeFor(ctx.db, url.searchParams.get("store_id"));
+  const store = await entryStore(ctx.db, url.searchParams.get("store_id")) ?? { id: null, name: DEFAULT_STORE };
   const anyEmployee = await ctx.db.first("SELECT id FROM kassa_employees LIMIT 1");
   const employees = await ctx.db.all(
     `SELECT id, name, role FROM kassa_employees WHERE active = 1 AND (store_id = ? OR store_id IS NULL)
@@ -1751,15 +1749,19 @@ async function hSetup(ctx, body) {
   });
   const pinErr = pinProblem(data.pin);
   if (pinErr) fail("pin", pinErr);
-  const store = await firstStoreOrCreate(ctx.db);
+  const storeName = String(data.store_name).trim();
   const t = nowDb();
   const ownerUuid = crypto.randomUUID();
   const pinHash = await hashPin(data.pin);
   // одним пакетом и только пока сотрудников нет: два одновременных мастера не создадут двух владельцев
   const res = await ctx.db.batch([
     [
-      "UPDATE kassa_stores SET name = ?, updated_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM kassa_employees)",
-      [String(data.store_name).trim(), t, store.id]
+      "INSERT INTO kassa_stores (name, created_at, updated_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kassa_stores)",
+      [storeName, t, t]
+    ],
+    [
+      "UPDATE kassa_stores SET name = ?, updated_at = ? WHERE id = (SELECT MIN(id) FROM kassa_stores) AND NOT EXISTS (SELECT 1 FROM kassa_employees)",
+      [storeName, t]
     ],
     [
       `INSERT INTO kassa_employees (name, role, phone, pin, active, store_id, uuid, created_at, updated_at)
@@ -1767,10 +1769,9 @@ async function hSetup(ctx, body) {
       [String(data.owner_name).trim(), pinHash, ownerUuid, t, t]
     ]
   ]);
-  if (!(res[1].meta && res[1].meta.changes)) throw new HttpError(409, "Касса уже настроена — войдите по PIN");
-  store.name = String(data.store_name).trim();
+  if (!res[2].meta.changes) throw new HttpError(409, "Касса уже настроена — войдите по PIN");
   const owner = await ctx.db.first("SELECT * FROM kassa_employees WHERE uuid = ?", ownerUuid);
-  return issueSession(ctx, owner, store, 201);
+  return issueSession(ctx, owner, await firstStore(ctx.db), 201);
 }
 async function hLogin(ctx, body) {
   const data = validate(body, {
@@ -1778,37 +1779,12 @@ async function hLogin(ctx, body) {
     pin: "required|digits_between:4,6",
     store_id: "nullable|integer"
   });
-  const db = ctx.db;
-  const now = nowMs();
-  const att = await db.first("SELECT * FROM kassa_login_attempts WHERE employee_id = ?", data.employee_id);
-  if (att && att.locked_until && parseDb(att.locked_until) > now) {
-    const secs = Math.ceil((parseDb(att.locked_until) - now) / 1e3);
-    throw new HttpError(429, `Слишком много попыток. Попробуйте через ${secs} сек.`);
-  }
-  const employee = await db.first("SELECT * FROM kassa_employees WHERE id = ? AND active = 1", data.employee_id);
-  if (!employee || !await verifyPin(data.pin, employee.pin)) {
-    let attempts = 1, windowStart = now;
-    if (att && now - parseDb(att.window_start) < PIN_LOCK_SECONDS * 1e3) {
-      attempts = Number(att.attempts) + 1;
-      windowStart = parseDb(att.window_start);
-    }
-    const lockedUntil = attempts >= MAX_PIN_ATTEMPTS ? fmtDb(windowStart + PIN_LOCK_SECONDS * 1e3) : null;
-    await db.run(
-      `INSERT INTO kassa_login_attempts (employee_id, attempts, window_start, locked_until) VALUES (?, ?, ?, ?)
-       ON CONFLICT(employee_id) DO UPDATE SET attempts = excluded.attempts, window_start = excluded.window_start, locked_until = excluded.locked_until`,
-      data.employee_id,
-      attempts,
-      fmtDb(windowStart),
-      lockedUntil
-    );
-    fail("pin", "Неверный PIN");
-  }
-  await db.run("DELETE FROM kassa_login_attempts WHERE employee_id = ?", data.employee_id);
+  const employee = await pinLogin(ctx, data);
   if (!APP_ACCESS.kassa.includes(employee.role)) {
     const app = HOME_APP[employee.role];
     fail("employee_id", `Ваш интерфейс — ${APP_NAMES[app]}: ${appUrl(app, ctx.base)}`);
   }
-  const store = employee.role === "owner" ? await storeFor(db, data.store_id ?? null) : await storeById(db, employee.store_id);
+  const store = employee.role === "owner" ? await entryStore(ctx.db, data.store_id ?? null) : await storeById(ctx.db, employee.store_id);
   if (!store) fail("employee_id", "Магазин сотрудника не найден — обратитесь к владельцу");
   return issueSession(ctx, employee, store);
 }
@@ -2022,10 +1998,20 @@ async function handleApi(ctx, req, url, sub) {
   const m = req.method;
   const body = m === "POST" || m === "PUT" ? await readBody(req) : {};
   const db = ctx.db;
-  if (seg.length === 1 && seg[0] === "options" && m === "GET") return hOptions(ctx, url);
-  if (seg.length === 1 && seg[0] === "setup" && m === "POST") return hSetup(ctx, body);
-  if (seg.length === 1 && seg[0] === "login" && m === "POST") return hLogin(ctx, body);
+  if (seg.length === 1 && seg[0] === "options" && m === "GET") {
+    await rateLimit(ctx, "public", ctx.ip);
+    return hOptions(ctx, url);
+  }
+  if (seg.length === 1 && seg[0] === "setup" && m === "POST") {
+    await rateLimit(ctx, "setup", ctx.ip);
+    return hSetup(ctx, body);
+  }
+  if (seg.length === 1 && seg[0] === "login" && m === "POST") {
+    await rateLimitLogin(ctx, body);
+    return hLogin(ctx, body);
+  }
   await authenticate(ctx, req);
+  await rateLimitApi(ctx, req);
   const me = ctx.employee;
   requireAppRole(ctx, "kassa");
   if (seg[0] === "logout" && m === "POST") {
@@ -2219,31 +2205,7 @@ async function handleApi(ctx, req, url, sub) {
         if (employee.role === "owner" && data.role !== "owner" && await isLastOwner(ctx, employee)) {
           fail("role", "В магазине должен остаться хотя бы один владелец");
         }
-        const storeId = data.role === "owner" ? null : employee.store_id ?? ctx.storeId;
-        const t = nowDb();
-        if (data.pin) {
-          await db.run(
-            "UPDATE kassa_employees SET name = ?, role = ?, phone = ?, pin = ?, store_id = ?, updated_at = ? WHERE id = ?",
-            data.name,
-            data.role,
-            data.phone,
-            data.pin,
-            storeId,
-            t,
-            employee.id
-          );
-        } else {
-          await db.run(
-            "UPDATE kassa_employees SET name = ?, role = ?, phone = ?, store_id = ?, updated_at = ? WHERE id = ?",
-            data.name,
-            data.role,
-            data.phone,
-            storeId,
-            t,
-            employee.id
-          );
-        }
-        const fresh = await db.first("SELECT * FROM kassa_employees WHERE id = ?", employee.id);
+        const fresh = await staffUpdate(ctx, employee, { ...data, store_id: data.role === "owner" ? null : employee.store_id ?? ctx.storeId });
         return json({ employee: P.employee(fresh) });
       }
       if (seg.length === 3 && seg[2] === "toggle" && m === "POST") {
@@ -2252,11 +2214,7 @@ async function handleApi(ctx, req, url, sub) {
           fail("employee_id", "Нельзя отключить единственного владельца");
         }
         if (employee.id === me.id) fail("employee_id", "Нельзя отключить самого себя");
-        const active = employee.active ? 0 : 1;
-        await db.run("UPDATE kassa_employees SET active = ?, updated_at = ? WHERE id = ?", active, nowDb(), employee.id);
-        if (!active) await db.run("DELETE FROM kassa_tokens WHERE employee_id = ?", employee.id);
-        const fresh = await db.first("SELECT * FROM kassa_employees WHERE id = ?", employee.id);
-        return json({ employee: P.employee(fresh) });
+        return json({ employee: P.employee(await staffUpdate(ctx, employee, { active: !Number(employee.active) })) });
       }
     }
   }
@@ -2919,7 +2877,6 @@ async function orderCreate(ctx, settings, by, { table = null, guests = null, com
   const uuid = crypto.randomUUID();
   const t = nowDb();
   const tableId = table ? table.id : null;
-  const orderIdSql = "(SELECT id FROM restaurant_orders WHERE uuid = ?)";
   try {
     await ctx.db.batchWrite([
       ["UPDATE kassa_stores SET next_order_no = next_order_no + 1, updated_at = ? WHERE id = ?", [t, ctx.storeId]],
@@ -2933,10 +2890,10 @@ async function orderCreate(ctx, settings, by, { table = null, guests = null, com
       ],
       [
         `INSERT INTO restaurant_kitchen_tickets (store_id, order_id, batch, employee_id, comment, client_uuid, sent_at, created_at, updated_at)
-         VALUES (?, ${orderIdSql}, 1, ?, ?, ?, ?, ?, ?)`,
-        [ctx.storeId, uuid, by.id, note, clientUuid, t, t, t]
+         VALUES (?1, (SELECT id FROM restaurant_orders WHERE store_id = ?1 AND uuid = ?2), 1, ?3, ?4, ?5, ?6, ?6, ?6)`,
+        [ctx.storeId, uuid, by.id, note, clientUuid, t]
       ],
-      [sendItemsSql("(SELECT id FROM restaurant_orders WHERE uuid = ?1)"), [uuid, 1, JSON.stringify(items)]]
+      [sendItemsSql("(SELECT id FROM restaurant_orders WHERE store_id = ?4 AND uuid = ?1)"), [uuid, 1, J(items), ctx.storeId]]
     ]);
   } catch (e) {
     if (!isConstraintError(e)) throw e;
@@ -2946,7 +2903,7 @@ async function orderCreate(ctx, settings, by, { table = null, guests = null, com
     if (open) conflict(`На столике ${table.name} уже открыт заказ №${open.number} — добавьте блюда в него`, open.id);
     throw e;
   }
-  const order = await ctx.db.first("SELECT * FROM restaurant_orders WHERE uuid = ?", uuid);
+  const order = await ctx.db.first("SELECT * FROM restaurant_orders WHERE store_id = ? AND uuid = ?", ctx.storeId, uuid);
   await printKitchenTicket(ctx, settings, order, await ticketOf(ctx, order.id, 1));
   return { order, replay: false };
 }
@@ -3086,8 +3043,9 @@ function payableTotal(order, items) {
  * Оплата (OrderService::pay): чек кассы kassa_sales со следующим номером (№ 1001, 1002, …) и позициями заказа.
  * Заказ столика оплата закрывает; навынос, оплаченный заранее, закроется, когда его выдадут.
  * Повторная оплата уже оплаченного заказа возвращает его без второго чека (replay).
+ * extra — запросы того же пакета: оплата на терминале отмечается проведённой вместе с чеком.
  */
-async function orderPay(ctx, by, order, payment, received = null, terminalPayment = null) {
+async function orderPay(ctx, by, order, payment, received = null, terminalPayment = null, extra = []) {
   if (isPaidOrder(order)) return { order, replay: true };
   if (order.status === "cancelled") conflict(`Заказ №${order.number} отменён`, order.id);
   await ensureNoTerminal(ctx, order, terminalPayment ? terminalPayment.id : null);
@@ -3105,9 +3063,9 @@ async function orderPay(ctx, by, order, payment, received = null, terminalPaymen
   const active = activeOf(items);
   const isTable = order.type !== "takeaway";
   const customer = (orderPlace(order) + " · заказ №" + order.number).slice(0, 60);
-  // uuid чека выводится из uuid заказа: второй платёж того же заказа упрётся в UNIQUE и откатится целиком
-  const saleUuid = await derivedUuid("restaurant-order-sale:" + order.uuid);
-  const saleIdSql = "(SELECT id FROM kassa_sales WHERE uuid = ?)";
+  // uuid у каждой попытки свой: по нему видно, что чек создан именно этим пакетом, а не параллельной оплатой
+  const saleUuid = crypto.randomUUID();
+  const saleIdSql = "(SELECT id FROM kassa_sales WHERE store_id = ? AND uuid = ?)";
   const writes = [
     // номер чека берётся из счётчика ресторана в той же транзакции: без пропусков и повторов (№ 1001, 1002, …)
     ["UPDATE kassa_stores SET next_sale_no = next_sale_no + 1, updated_at = ? WHERE id = ?", [t, ctx.storeId]],
@@ -3125,18 +3083,19 @@ async function orderPay(ctx, by, order, payment, received = null, terminalPaymen
     // позиции ссылаются на чек по uuid: если чек не создан, sale_id = NULL нарушит NOT NULL и откатит весь пакет
     ...active.map((i) => [
       `INSERT INTO kassa_sale_items (sale_id, product_id, name, qty, price, cost, shortage, uuid, store_id) VALUES (${saleIdSql}, NULL, ?, ?, ?, 0, 0, ?, ?)`,
-      [saleUuid, i.name, Number(i.qty), Number(i.price), crypto.randomUUID(), ctx.storeId]
+      [ctx.storeId, saleUuid, i.name, Number(i.qty), Number(i.price), crypto.randomUUID(), ctx.storeId]
     ]),
     // у заказа столика готовое считается поданным
     ...isTable ? [itemsMove(active.filter((i) => i.status === "ready"), "served", t, { from: ["ready"] })] : [],
     [
       `UPDATE restaurant_orders SET total = ?, payment = ?, received = ?, change_amount = ?, sale_id = ${saleIdSql}, paid_at = ?,
          bill_at = COALESCE(bill_at, ?)${isTable ? ", status = 'paid', closed_by = ?" : ""}, updated_at = ?
-       WHERE id = ? AND EXISTS (SELECT 1 FROM kassa_sales WHERE uuid = ?)`,
-      [total, payment, got, change, saleUuid, t, t, ...isTable ? [by.id] : [], t, order.id, saleUuid]
+       WHERE id = ?`,
+      [total, payment, got, change, ctx.storeId, saleUuid, t, t, ...isTable ? [by.id] : [], t, order.id]
     ],
     // навынос закроется сразу, если всё уже выдано
-    ...isTable ? [] : orderRecalc(order.id, by.id, t)
+    ...isTable ? [] : orderRecalc(order.id, by.id, t),
+    ...extra
   ];
   try {
     await ctx.db.batchWrite(writes);
@@ -3151,7 +3110,8 @@ async function orderPay(ctx, by, order, payment, received = null, terminalPaymen
 }
 /**
  * Отменить позицию: официант — только то, что кухня ещё не начала; администратор — любую (гость отказался).
- * Кухня получает чек «ОТМЕНА».
+ * Кухня получает чек «ОТМЕНА». Отменили последнюю позицию — отменяется и сам заказ: пустой заказ нельзя оплатить,
+ * а столик он бы занимал.
  */
 async function orderCancelItem(ctx, settings, by, order, item, reason) {
   ensureOpen(order);
@@ -3160,7 +3120,16 @@ async function orderCancelItem(ctx, settings, by, order, item, reason) {
   if (item.status !== "new" && !isManager(by)) fail("item", `Кухня уже начала «${item.name}» — отменить может администратор`);
   const toKitchen = ITEM_ON_BOARD.includes(item.status) ? [item] : [];
   const t = nowDb();
-  const res = await ctx.db.batch([itemsMove([item], "cancelled", t, { orderId: order.id, changeable: true }), ...orderRecalc(order.id, null, t)]);
+  const res = await ctx.db.batch([
+    itemsMove([item], "cancelled", t, { orderId: order.id, changeable: true }),
+    ...orderRecalc(order.id, null, t),
+    [
+      `UPDATE restaurant_orders SET status = 'cancelled', cancelled_at = ?1, cancel_reason = ?2, closed_by = ?3, updated_at = ?1
+       WHERE id = ?4 AND status IN ${OPEN_IN} AND sale_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM restaurant_order_items WHERE order_id = ?4 AND status <> 'cancelled')`,
+      [t, cleanText(reason, 100), by.id, order.id]
+    ]
+  ]);
   const fresh = await orderRow(ctx, order.id);
   if (!res[0].meta.changes) {
     // заказ изменился параллельно: те же проверки по свежим данным
@@ -3246,68 +3215,77 @@ function emulatorCancel(p) {
   const now = emulatorStatus(p);
   return now.status !== "pending" ? now : { status: "cancelled", message: "Оплата отменена на кассе", meta: terminalMeta(p) };
 }
-async function terminalFinish(ctx, p, status, message, result = null) {
+/**
+ * Запрос, который записывает исход оплаты. guard — в каком состоянии её ещё можно менять: параллельный запрос
+ * (второй экран кассира, опрос) мог закончить её раньше, и его исход не затирается.
+ */
+function terminalFinish(p, status, message, result = null, guard = "status = 'pending'") {
   const t = nowDb();
-  await ctx.db.run(
+  return [
     `UPDATE restaurant_terminal_payments SET status = ?, message = ?, reference = COALESCE(?, reference), auth_code = COALESCE(?, auth_code),
-       card = COALESCE(?, card), meta = COALESCE(?, meta), finished_at = ?, updated_at = ? WHERE id = ?`,
-    status,
-    message !== null && message !== void 0 ? String(message).slice(0, 200) : null,
-    result?.reference ?? null,
-    result?.authCode ?? null,
-    result?.card ?? null,
-    result && result.meta && Object.keys(result.meta).length ? JSON.stringify(result.meta) : null,
-    t,
-    t,
-    p.id
-  );
-}
-/** Ответ терминала применяется к оплате (TerminalService::apply); «оплачено» закрывает заказ картой. */
-async function terminalApply(ctx, p, result) {
-  if (result.status === "pending") {
-    await ctx.db.run(
-      "UPDATE restaurant_terminal_payments SET meta = COALESCE(?, meta), message = ?, errors = 0, updated_at = ? WHERE id = ?",
-      result.meta && Object.keys(result.meta).length ? JSON.stringify(result.meta) : null,
-      result.message ?? null,
-      nowDb(),
+       card = COALESCE(?, card), meta = COALESCE(?, meta), finished_at = ?, updated_at = ? WHERE id = ? AND ${guard}`,
+    [
+      status,
+      String(message).slice(0, 200),
+      result?.reference ?? null,
+      result?.authCode ?? null,
+      result?.card ?? null,
+      result?.meta && Object.keys(result.meta).length ? J(result.meta) : null,
+      t,
+      t,
       p.id
-    );
-    return;
+    ]
+  ];
+}
+/** Ответ терминала применяется к оплате (TerminalService::apply). Пока исхода нет, менять нечего. */
+async function terminalApply(ctx, p, result) {
+  if (result.status === "approved") await terminalConfirm(ctx, p, result);
+  else if (result.status !== "pending") {
+    await ctx.db.batchWrite([terminalFinish(p, result.status, result.message ?? TERMINAL_STATUS_NAMES[result.status], result)]);
   }
-  if (result.status !== "approved") {
-    await terminalFinish(ctx, p, result.status, result.message ?? TERMINAL_STATUS_NAMES[result.status], result);
-    return;
-  }
-  const locked = await terminalRow(ctx, p.id);
-  if (!locked || locked.status !== "pending") return;
-  const order = await orderRow(ctx, locked.order_id);
+}
+/**
+ * Терминал подтвердил оплату: заказ оплачивается картой этой операцией, чек и отметка «оплачено» — одним пакетом.
+ * Повторное подтверждение ничего не меняет.
+ *
+ * Деньги гостя уже списаны, поэтому подтверждение не теряется, даже если параллельный запрос успел записать
+ * «отменено» или «ошибка»: заказ закрывается. Если закрыть его нельзя (уже оплачен иначе, отменён, изменилась сумма),
+ * в оплате остаются номер операции и сообщение для администратора — по ним гостю возвращают деньги.
+ */
+async function terminalConfirm(ctx, p, result) {
+  const row = await terminalRow(ctx, p.id);
+  if (!row || row.status === "approved") return;
+  const notApproved = "status <> 'approved'";
+  let reason;
   try {
-    const by = (locked.employee_id ? await ctx.empRow(locked.employee_id) : null) || (order.waiter_id ? await ctx.empRow(order.waiter_id) : null) || { id: order.waiter_id, name: order.waiter_name };
-    await orderPay(ctx, by, order, "card", null, locked);
-    await terminalFinish(ctx, locked, "approved", result.message ?? "Оплачено", result);
+    const order = await orderRow(ctx, row.order_id);
+    // сотрудника могли удалить, пока шла оплата, — заказ всё равно закрывается
+    const by = await ctx.empRow(row.employee_id) || await ctx.empRow(order.waiter_id) || { id: null };
+    const { order: paid, replay } = await orderPay(ctx, by, order, "card", null, row, [
+      terminalFinish(row, "approved", result.message ?? "Оплачено", result, notApproved)
+    ]);
+    if (!replay) return;
+    reason = `заказ №${paid.number} уже оплачен`;
   } catch (e) {
-    if (!(e instanceof HttpError) && !(e instanceof ValidationError)) console.error("terminal approve:", e);
-    const reason = e instanceof ValidationError ? e.first : e.message;
-    await terminalFinish(ctx, locked, "error", `Терминал подтвердил оплату, но заказ не закрыт: ${reason}. Обратитесь к администратору`, result);
+    if (e instanceof ValidationError) reason = e.first;
+    else if (e instanceof HttpError) reason = e.message;
+    else {
+      console.error("terminal approve:", e);
+      reason = "ошибка сервера"; // подробности — в журнале воркера, а не на экране кассира
+    }
   }
+  const message = `Терминал подтвердил оплату, но заказ не закрыт: ${reason}. Обратитесь к администратору`;
+  await ctx.db.batchWrite([terminalFinish(row, "error", message, result, notApproved)]);
 }
 /** Чем закончилась оплата: спросить терминал; после срока ожидания оплата отменяется (TerminalService::refresh). */
 async function terminalRefresh(ctx, p) {
   if (p.status !== "pending") return p;
   if (p.driver !== "emulator") {
-    await terminalFinish(ctx, p, "error", REAL_TERMINAL_OFF);
+    await ctx.db.batchWrite([terminalFinish(p, "error", REAL_TERMINAL_OFF)]);
     return terminalRow(ctx, p.id);
   }
-  await terminalApply(ctx, p, emulatorStatus(p));
-  p = await terminalRow(ctx, p.id);
-  const wait = Math.max(30, TERMINAL_WAIT_SECONDS);
-  if (p.status === "pending" && parseDb(p.created_at) < nowMs() - wait * 1e3) {
-    await terminalApply(ctx, p, emulatorCancel(p));
-    p = await terminalRow(ctx, p.id);
-    if (p.status === "pending") {
-      await terminalFinish(ctx, p, "error", `Терминал не ответил за ${Math.floor(wait / 60)} мин. Проверьте экран и чек терминала: если оплата прошла, обратитесь к администратору`);
-    }
-  }
+  const late = parseDb(p.created_at) < nowMs() - TERMINAL_WAIT_SECONDS * 1e3;
+  await terminalApply(ctx, p, late ? emulatorCancel(p) : emulatorStatus(p));
   return terminalRow(ctx, p.id);
 }
 /** «Отправить на терминал»: сумма заказа уходит на терминал; если оплата по заказу уже ждёт — возвращается она. */
@@ -3319,28 +3297,29 @@ async function terminalStart(ctx, settings, by, order) {
   if (pending) return pending;
   const amount = payableTotal(order, await orderItems(ctx, order.id));
   const t = nowDb();
-  // EmulatorTerminal::purchase — оплата ждёт, исход кассир имитирует на экране оплаты
+  // EmulatorTerminal::purchase — оплата ждёт, исход кассир имитирует на экране оплаты. Создаётся, только если заказ
+  // всё ещё не оплачен, сумма прежняя и другая оплата не ждёт терминал
   const ins = await ctx.db.run(
     `INSERT INTO restaurant_terminal_payments (store_id, order_id, employee_id, amount, driver, status, message, meta, errors, created_at, updated_at)
-     SELECT ?, ?, ?, ?, 'emulator', 'pending', ?, ?, 0, ?, ?
-     WHERE NOT EXISTS (SELECT 1 FROM restaurant_terminal_payments WHERE order_id = ? AND status = 'pending')`,
-    ctx.storeId,
-    order.id,
+     SELECT o.store_id, o.id, ?1, ?2, 'emulator', 'pending', ?3, ?4, 0, ?5, ?5 FROM restaurant_orders o
+     WHERE o.id = ?6 AND o.sale_id IS NULL AND o.status IN ${OPEN_IN}
+       AND (SELECT COALESCE(SUM(qty * price), 0) FROM restaurant_order_items WHERE order_id = o.id AND status <> 'cancelled') = ?2
+       AND NOT EXISTS (SELECT 1 FROM restaurant_terminal_payments WHERE order_id = o.id AND status = 'pending')`,
     by.id,
     amount,
     "Эмулятор: ждём «оплату» гостя",
-    JSON.stringify({ outcome: null }),
-    t,
+    J({ outcome: null }),
     t,
     order.id
   );
-  return ins.changes ? terminalRow(ctx, ins.lastRowId) : ctx.db.first(pendingSql, order.id);
+  if (ins.changes) return terminalRow(ctx, ins.lastRowId);
+  return await ctx.db.first(pendingSql, order.id) ?? conflict(`Заказ №${order.number} изменился — проверьте счёт и повторите`, order.id);
 }
 /** Кассир отменяет оплату, пока гость не оплатил; если гость успел оплатить — заказ закрывается. */
 async function terminalCancel(ctx, p) {
   if (p.status !== "pending") return p;
   if (p.driver !== "emulator") {
-    await terminalFinish(ctx, p, "error", REAL_TERMINAL_OFF);
+    await ctx.db.batchWrite([terminalFinish(p, "error", REAL_TERMINAL_OFF)]);
   } else {
     await terminalApply(ctx, p, emulatorCancel(p));
   }
@@ -3350,50 +3329,19 @@ async function terminalCancel(ctx, p) {
 async function terminalEmulate(ctx, p, outcome) {
   if (p.driver !== "emulator") fail("terminal", "Имитация доступна только в тестовом режиме терминала");
   if (!["approved", "declined"].includes(outcome)) fail("result", "Исход: approved или declined");
-  if (p.status === "pending") {
-    await ctx.db.run(
-      "UPDATE restaurant_terminal_payments SET meta = ?, updated_at = ? WHERE id = ?",
-      JSON.stringify({ ...terminalMeta(p), outcome }),
-      nowDb(),
-      p.id
-    );
-  }
+  await ctx.db.run(
+    "UPDATE restaurant_terminal_payments SET meta = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+    J({ ...terminalMeta(p), outcome }),
+    nowDb(),
+    p.id
+  );
   return terminalRefresh(ctx, await terminalRow(ctx, p.id));
-}
-async function pinLogin(ctx, employeeId, pin) {
-  const db = ctx.db;
-  const now = nowMs();
-  const att = await db.first("SELECT * FROM kassa_login_attempts WHERE employee_id = ?", employeeId);
-  if (att && att.locked_until && parseDb(att.locked_until) > now) {
-    const secs = Math.ceil((parseDb(att.locked_until) - now) / 1e3);
-    throw new HttpError(429, `Слишком много попыток. Попробуйте через ${secs} сек.`);
-  }
-  const employee = await db.first("SELECT * FROM kassa_employees WHERE id = ? AND active = 1", employeeId);
-  if (!employee || !await verifyPin(pin, employee.pin)) {
-    let attempts = 1, windowStart = now;
-    if (att && now - parseDb(att.window_start) < PIN_LOCK_SECONDS * 1e3) {
-      attempts = Number(att.attempts) + 1;
-      windowStart = parseDb(att.window_start);
-    }
-    const lockedUntil = attempts >= MAX_PIN_ATTEMPTS ? fmtDb(windowStart + PIN_LOCK_SECONDS * 1e3) : null;
-    await db.run(
-      `INSERT INTO kassa_login_attempts (employee_id, attempts, window_start, locked_until) VALUES (?, ?, ?, ?)
-       ON CONFLICT(employee_id) DO UPDATE SET attempts = excluded.attempts, window_start = excluded.window_start, locked_until = excluded.locked_until`,
-      employeeId,
-      attempts,
-      fmtDb(windowStart),
-      lockedUntil
-    );
-    fail("pin", "Неверный PIN");
-  }
-  await db.run("DELETE FROM kassa_login_attempts WHERE employee_id = ?", employeeId);
-  return employee;
 }
 /** Экран входа приложения (AuthController::options): ресторан, сотрудники с доступом, нужна ли первая настройка. */
 async function restOptions(ctx, url) {
   const data = validate(queryOf(url), { app: "required|in:" + RESTAURANT_APPS.join(","), store_id: "nullable|integer" });
   const app = data.app;
-  const store = await storeFor(ctx.db, data.store_id ?? null);
+  const store = await entryStore(ctx.db, data.store_id ?? null) ?? { id: null, name: DEFAULT_STORE };
   const anyEmployee = await ctx.db.first("SELECT id FROM kassa_employees LIMIT 1");
   const homeRole = { admin: "admin", waiter: "waiter", cashier: "cashier", kitchen: "cook" }[app];
   const roles = APP_ACCESS[app];
@@ -3428,32 +3376,21 @@ async function restLogin(ctx, body) {
     store_id: "nullable|integer",
     app: "required|in:" + RESTAURANT_APPS.join(",")
   });
-  const employee = await pinLogin(ctx, data.employee_id, data.pin);
+  const employee = await pinLogin(ctx, data);
   // своё приложение или то, в которое вошли, если роль его открывает
   const app = APP_ACCESS[data.app].includes(employee.role) ? data.app : HOME_APP[employee.role];
   if (!app) fail("employee_id", `У роли «${ROLE_NAMES[employee.role] || employee.role}» нет приложения в «Ресторане»`);
-  const store = employee.role === "owner" ? await storeFor(ctx.db, data.store_id ?? null) : await storeById(ctx.db, employee.store_id);
+  const store = employee.role === "owner" ? await entryStore(ctx.db, data.store_id ?? null) : await storeById(ctx.db, employee.store_id);
   if (!store) fail("employee_id", "Ресторан сотрудника не найден — обратитесь к администратору");
-  const plain = randomToken(48);
-  const t = nowDb();
-  await ctx.db.run(
-    "INSERT INTO kassa_tokens (employee_id, store_id, token_hash, last_used_at, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    employee.id,
-    store.id,
-    await sha256Hex(plain),
-    t,
-    fmtDb(nowMs() + TOKEN_TTL_DAYS * 864e5),
-    t,
-    t
-  );
+  const { token, headers } = await openSession(ctx, employee, store);
   return json({
-    token: plain,
+    token,
     employee: staffPresent(employee),
     store: P.store(store),
     app,
     home: appUrl(app, ctx.base),
     redirect: app !== data.app
-  });
+  }, 200, headers);
 }
 async function syncConfigured(ctx, settings) {
   return deployModeOf(ctx.env) === "local" && syncConfiguredNow(ctx, settings);
@@ -4016,9 +3953,9 @@ function sameValue(old, v) {
 }
 /**
  * Model::update справочника: пишутся только изменённые поля, updated_at — только если что-то изменилось;
- * изменение полей синхронизации (или forceMark) помечает запись для синхронизации.
+ * изменение полей синхронизации (или forceMark) помечает запись для синхронизации. also — запросы того же пакета.
  */
-async function masterUpdate(ctx, table, row, values, forceMark = false) {
+async function masterUpdate(ctx, table, row, values, { forceMark = false, also = [] } = {}) {
   const changed = Object.keys(values).filter((k) => !sameValue(row[k], values[k]));
   const mark = forceMark || changed.some((k) => SYNC_FIELDS[table].includes(k));
   const online = deployModeOf(ctx.env) === "online";
@@ -4027,8 +3964,18 @@ async function masterUpdate(ctx, table, row, values, forceMark = false) {
   const binds = changed.map((k) => typeof values[k] === "boolean" ? values[k] ? 1 : 0 : values[k]);
   if (mark) sets.push(syncMarkSql(ctx));
   sets.push("updated_at = ?");
-  await ctx.db.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, ...binds, nowDb(), row.id);
+  await ctx.db.batchWrite([[`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, [...binds, nowDb(), row.id]], ...also]);
   return ctx.db.first(`SELECT * FROM ${table} WHERE id = ?`, row.id);
+}
+/**
+ * Правка сотрудника. Новый PIN, другая роль или отключение закрывают его прежние входы на всех устройствах;
+ * остаётся только вход, с которого сотрудник сам меняет свои данные.
+ */
+function staffUpdate(ctx, e, values) {
+  const closes = values.pin !== void 0 || values.role !== void 0 && values.role !== e.role || values.active === false;
+  return masterUpdate(ctx, "kassa_employees", e, values, {
+    also: closes ? [["DELETE FROM kassa_tokens WHERE employee_id = ? AND id <> ?", [e.id, ctx.token.id]]] : []
+  });
 }
 /** Мягкое удаление справочника (SoftDeletes + пометка для синхронизации). */
 async function masterSoftDelete(ctx, table, id) {
@@ -4109,22 +4056,28 @@ async function tableData(ctx, body, current = null) {
     sort: data.sort ?? (current ? Number(current.sort) : await nextSort(ctx, "restaurant_tables"))
   };
 }
-/** Сотрудник (StaffController::data): PIN по правилам кассы, телефон «+998» без номера — пустой. */
-async function staffData(ctx, body, pinRequired) {
+/** Сотрудник (StaffController::data): PIN по правилам кассы, телефон «+998» без номера — пустой. e — кого меняют. */
+async function staffData(body, e = null) {
   const data = validate(body, {
     name: "required|string|max:60",
-    role: "required|in:" + STAFF_ROLES.join(","),
+    role: "required|in:" + (e && e.role === "owner" ? "owner" : STAFF_ROLES.join(",")),
     phone: "nullable|string|max:20",
-    pin: [pinRequired ? "required" : "nullable", (v) => pinProblem(v)]
+    pin: [e ? "nullable" : "required", (v) => pinProblem(v)]
   });
   const phone = String(data.phone ?? "").trim();
   const out = { name: data.name.trim(), role: data.role, phone: phone === "" || phone === "+998" ? null : phone };
   if (data.pin) out.pin = await hashPin(String(data.pin));
   return out;
 }
-/** Владельца меняют только в «Кассе и складе» (StaffController::editable). */
-function staffEditable(e) {
-  if (e.role === "owner") fail("employee_id", "Владельца меняют в кассе: Ещё → Сотрудники");
+/**
+ * Кто кого меняет (StaffController::editable): себя — каждый, других администраторов — только владелец. Владелец
+ * меняет свои данные и PIN здесь же: у серверной версии это делается в «Кассе и складе», а в этой установке её нет.
+ */
+function staffEditable(ctx, e) {
+  const me = ctx.employee;
+  if (e.id === me.id) return;
+  if (e.role === "owner") fail("employee_id", "Данные владельца меняет только он сам");
+  if (e.role === "admin" && me.role !== "owner") fail("employee_id", "Другого администратора может изменить только владелец");
 }
 /** Экран настроек (SettingsController::show) — им же отвечают все сохранения настроек. */
 async function settingsShow(ctx) {
@@ -4292,7 +4245,7 @@ async function handleAdmin(ctx, req, seg) {
     return json({ staff: rows.map(staffPresent) });
   }
   if (seg.length === 1 && seg[0] === "staff" && m === "POST") {
-    const d = await staffData(ctx, body, true);
+    const d = await staffData(body);
     const t = nowDb();
     const ins = await ctx.db.run(
       "INSERT INTO kassa_employees (name, role, phone, pin, active, store_id, uuid, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
@@ -4311,16 +4264,13 @@ async function handleAdmin(ctx, req, seg) {
     const e = await ctx.db.first("SELECT * FROM kassa_employees WHERE id = ? AND (store_id = ? OR store_id IS NULL)", Number(seg[1]), ctx.storeId);
     if (!e) throw notFound("Сотрудник не найден");
     if (seg.length === 2 && m === "PUT") {
-      staffEditable(e);
-      return json({ employee: staffPresent(await masterUpdate(ctx, "kassa_employees", e, await staffData(ctx, body, false))) });
+      staffEditable(ctx, e);
+      return json({ employee: staffPresent(await staffUpdate(ctx, e, await staffData(body, e))) });
     }
     if (seg.length === 3 && seg[2] === "toggle" && m === "POST") {
-      staffEditable(e);
+      staffEditable(ctx, e);
       if (e.id === me.id) fail("employee_id", "Нельзя отключить самого себя");
-      const fresh = await masterUpdate(ctx, "kassa_employees", e, { active: !Number(e.active) });
-      // отключённый сразу теряет вход на всех устройствах
-      if (!Number(fresh.active)) await ctx.db.run("DELETE FROM kassa_tokens WHERE employee_id = ?", e.id);
-      return json({ employee: staffPresent(fresh) });
+      return json({ employee: staffPresent(await staffUpdate(ctx, e, { active: !Number(e.active) })) });
     }
   }
   if (seg.length === 1 && seg[0] === "reports" && m === "GET") {
@@ -4353,7 +4303,7 @@ async function handleAdmin(ctx, req, seg) {
         receipt_header: String(data.receipt_header ?? "").trim() || null,
         receipt_footer: String(data.receipt_footer ?? "").trim() || null
       },
-      storeDirty
+      { forceMark: storeDirty }
     );
     return settingsShow(ctx);
   }
@@ -4443,10 +4393,10 @@ async function handleAdmin(ctx, req, seg) {
 }
 // ---------------------------------------------------------------- синхронизация (формат v2, как SyncFormat/SyncServer/SyncClient в Laravel)
 /*
- * restaurant (DEPLOY_MODE=local) раз в день и по кнопке в админке отправляет на restaurant-online завершённые заказы,
- * чеки, возвраты, приходы и инвентаризации, снимок склада и свои правки справочников (push), затем забирает меню,
- * столики, сотрудников и настройки (pull). Записи узнаются по uuid: повторная отправка — «дубль», а не новая запись.
- * Sync-токен — только секрет SYNC_TOKEN (wrangler secret put SYNC_TOKEN), одинаковый у обоих воркеров; в базе — лишь адрес.
+ * Основной сервер (DEPLOY_MODE=local) раз в день и по кнопке в админке отправляет на онлайн-сервер (DEPLOY_MODE=online)
+ * завершённые заказы, чеки, возвраты, приходы и инвентаризации, снимок склада и свои правки справочников (push), затем
+ * забирает меню, столики, сотрудников и настройки (pull). Записи узнаются по uuid внутри ресторана: повторная отправка —
+ * «дубль», а не новая запись. Sync-токен — секрет SYNC_TOKEN, одинаковый у обоих серверов; в базе — лишь адрес.
  * Каждый документ записывается одним пакетом D1 (атомарно): чек целиком или ничего.
  */
 var SYNC_DOC_TYPES = ["sales", "returns", "incomes", "audits", "orders"];
@@ -4458,8 +4408,7 @@ var ORDER_FINAL = ["paid", "cancelled"];
 var ORDER_TYPES = ["table", "takeaway"];
 var ORDER_PAYMENTS = ["cash", "card"];
 var ORDER_ITEM_STATUSES = ["new", "cooking", "ready", "served", "cancelled"];
-var SYNC_TOKEN_SECRET_HINT = "Sync-токен хранится только в секрете воркера: wrangler secret put SYNC_TOKEN (одинаковый у воркеров restaurant и restaurant-online). Оставьте поле пустым";
-var SYNC_TOKEN_MISSING = "Sync-токен не задан: выполните wrangler secret put SYNC_TOKEN у воркеров restaurant и restaurant-online";
+var SYNC_TOKEN_MISSING = "Сначала задайте секрет SYNC_TOKEN — одно и то же значение у этого и у онлайн-сервера (wrangler secret put SYNC_TOKEN)";
 var SyncError = class extends Error {
 };
 var syncToken = (env) => String(env && env.SYNC_TOKEN || "").trim();
@@ -4507,8 +4456,6 @@ function parseSyncTime(v) {
 }
 /** uuid v4 средствами SQLite — для записей, созданных без uuid. */
 var SQL_UUID = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))";
-var J = (list) => JSON.stringify(list);
-var IN_JSON = "(SELECT value FROM json_each(?))";
 
 // справочники → массив (одинаково в обе стороны)
 var categoryRowOf = (c) => ({ uuid: c.uuid, version: Number(c.version), deleted: !!c.deleted_at, name: c.name, sort: Number(c.sort) });
@@ -4573,18 +4520,18 @@ var SYNC_KINDS = {
     table: "kassa_employees",
     soft: false,
     cols: ["name", "role", "phone", "pin", "active"],
-    fill: (r) => {
-      const out = {
-        name: syncStr(r.name ?? "", 60) ?? "Сотрудник",
-        role: SYNC_STAFF_ROLES.includes(r.role) ? r.role : "waiter",
-        phone: syncStr(r.phone ?? null, 20),
-        active: phpBool(r.active ?? true) ? 1 : 0
-      };
-      if (typeof r.pin === "string" && r.pin !== "") out.pin = r.pin;
-      return out;
-    }
+    // роль и PIN уже проверены в isStaffRow
+    fill: (r) => ({
+      name: syncStr(r.name ?? "", 60) ?? "Сотрудник",
+      role: r.role,
+      phone: syncStr(r.phone ?? null, 20),
+      pin: r.pin,
+      active: phpBool(r.active ?? true) ? 1 : 0
+    })
   }
 };
+/** Строка сотрудника, которую можно применить: роль из передаваемых (не владелец) и настоящий хеш PIN. */
+var isStaffRow = (r) => SYNC_STAFF_ROLES.includes(r.role) && isPinHash(r.pin);
 var syncSettingsFill = (r) => ({
   cook_minutes: Math.max(1, Math.min(240, syncInt(r.cook_minutes ?? 15))),
   receipt_header: syncStr(r.receipt_header ?? null, 120),
@@ -4594,20 +4541,23 @@ var syncStoreFill = (r, store) => {
   const name = syncStr(r.store_name ?? null, 60);
   return { name: name !== null ? name : store.name, address: syncStr(r.store_address ?? null, 120) };
 };
-/** Записи справочника с этими uuid: свои (для сотрудников — и владельцы) и «есть ли такой uuid вообще». */
+/**
+ * Записи справочника этого ресторана с такими uuid. owners — uuid здешних владельцев: они свои на каждом сервере,
+ * и чужая строка с таким uuid не меняет ни имя, ни роль, ни PIN владельца.
+ */
 async function syncLoadRows(ctx, kind, uuids) {
-  if (!uuids.length) return { mine: /* @__PURE__ */ new Map(), anywhere: /* @__PURE__ */ new Set() };
-  const k = SYNC_KINDS[kind];
-  const sql = kind === "dishes" ? `SELECT d.*, c.uuid AS category_uuid FROM restaurant_dishes d LEFT JOIN restaurant_categories c ON c.id = d.category_id WHERE d.uuid IN ${IN_JSON}` : `SELECT * FROM ${k.table} WHERE uuid IN ${IN_JSON}`;
-  const rows = await ctx.db.all(sql, J(uuids));
   const mine = /* @__PURE__ */ new Map();
-  const anywhere = /* @__PURE__ */ new Set();
-  for (const r of rows) {
-    anywhere.add(r.uuid);
-    const own = Number(r.store_id) === ctx.storeId || kind === "staff" && (r.store_id === null || r.store_id === void 0);
-    if (own) mine.set(r.uuid, r);
+  const owners = /* @__PURE__ */ new Set();
+  if (!uuids.length) return { mine, owners };
+  const sql = {
+    dishes: `SELECT d.*, c.uuid AS category_uuid FROM restaurant_dishes d LEFT JOIN restaurant_categories c ON c.id = d.category_id WHERE d.store_id = ? AND d.uuid IN ${IN_JSON}`,
+    staff: `SELECT * FROM kassa_employees WHERE (store_id = ? OR store_id IS NULL) AND uuid IN ${IN_JSON}`
+  }[kind] ?? `SELECT * FROM ${SYNC_KINDS[kind].table} WHERE store_id = ? AND uuid IN ${IN_JSON}`;
+  for (const r of await ctx.db.all(sql, ctx.storeId, J(uuids))) {
+    if (kind === "staff" && (r.store_id === null || r.role === "owner")) owners.add(r.uuid);
+    else mine.set(r.uuid, r);
   }
-  return { mine, anywhere };
+  return { mine, owners };
 }
 /** Колонки записи справочника: SQL-фрагменты и параметры (категория блюда — по uuid в момент записи). */
 function syncKindSet(ctx, kind, values, r) {
@@ -4655,7 +4605,7 @@ function syncInsertStmt(table, sets, binds) {
   return [`INSERT INTO ${table} (${sets.join(", ")}) VALUES (${vals.join(", ")})`, all];
 }
 
-// ---------------------------------------------------------------- онлайн-сервер (restaurant-online)
+// ---------------------------------------------------------------- онлайн-сервер
 /** Приём синхронизации: только DEPLOY_MODE=online и только с секретом SYNC_TOKEN. Ресторан — первый в базе. */
 async function syncServerAuth(ctx, req) {
   if (deployModeOf(ctx.env) !== "online") {
@@ -4665,7 +4615,7 @@ async function syncServerAuth(ctx, req) {
   const plain = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : "";
   const secret = syncToken(ctx.env);
   const ok = plain !== "" && secret !== "" && hashEquals(await sha256Hex(plain), await sha256Hex(secret));
-  if (!ok) throw new HttpError(401, "Неверный sync-токен — у воркеров restaurant и restaurant-online должен быть один и тот же секрет SYNC_TOKEN");
+  if (!ok) throw new HttpError(401, "Неверный sync-токен — у обоих серверов должен быть один и тот же секрет SYNC_TOKEN");
   ctx.store = await firstStoreOrCreate(ctx.db);
 }
 async function handleSyncServer(ctx, req, seg) {
@@ -4674,7 +4624,7 @@ async function handleSyncServer(ctx, req, seg) {
   if (seg.length === 1 && seg[0] === "ping" && m === "GET") {
     return json({ ok: true, mode: deployModeOf(ctx.env), store: P.store(ctx.store), server_time: clockIso(ctx.tz, nowDb()) });
   }
-  if (seg.length === 1 && seg[0] === "push" && m === "POST") return syncServerPushResponse(ctx, ctx._body || {});
+  if (seg.length === 1 && seg[0] === "push" && m === "POST") return syncServerPushResponse(ctx, await readBody(req));
   if (seg.length === 1 && seg[0] === "pull" && m === "GET") {
     const data = await syncServerPull(ctx);
     const t = nowDb();
@@ -4811,39 +4761,31 @@ async function syncApplyMaster(ctx, master, result) {
 async function syncProposals(ctx, kind, rows, accept, conflict) {
   const k = SYNC_KINDS[kind];
   const uuids = [...new Set(rows.map((r) => r.uuid).filter(isSyncUuid))];
-  const { mine, anywhere } = await syncLoadRows(ctx, kind, uuids);
+  const { mine, owners } = await syncLoadRows(ctx, kind, uuids);
   const t = nowDb();
   const stmts = [];
   const outcome = [];
   const pending = /* @__PURE__ */ new Map();
   for (const r of rows) {
-    if (kind === "staff" && (!SYNC_STAFF_ROLES.includes(r.role) || typeof r.pin !== "string")) {
-      outcome.push({ uuid: String(r.uuid ?? ""), kind: "conflict" });
-      continue;
-    }
     const uuid = r.uuid;
     if (!isSyncUuid(uuid)) continue;
+    if (kind === "staff" && !isStaffRow(r) || owners.has(uuid)) {
+      outcome.push({ uuid, kind: "conflict" });
+      continue;
+    }
     const row = pending.get(uuid) ?? mine.get(uuid) ?? null;
     const deleted = phpBool(r.deleted ?? false);
     if (!row) {
-      if (anywhere.has(uuid)) {
-        outcome.push({ uuid, kind: "conflict" });
-        continue;
-      }
       if (deleted) {
         outcome.push({ uuid, kind: "accept" });
         continue;
       }
       const { sets, binds } = syncKindSet(ctx, kind, k.fill(r), r);
-      if (kind === "staff" && !sets.includes("pin")) {
-        sets.push("pin");
-        binds.push("");
-      }
       sets.push("uuid", "version", "store_id", "created_at", "updated_at");
       binds.push(uuid, 1, ctx.storeId, t, t);
       stmts.push(syncInsertStmt(k.table, sets, binds));
       outcome.push({ uuid, kind: "accept", stmt: stmts.length - 1 });
-      pending.set(uuid, { uuid, version: 1, deleted_at: null, fresh: true });
+      pending.set(uuid, { uuid, version: 1, deleted_at: null });
       continue;
     }
     if (Number(row.version) !== phpInt(r.version ?? 0)) {
@@ -4858,7 +4800,7 @@ async function syncProposals(ctx, kind, rows, accept, conflict) {
     }
     sets.push("version", "updated_at");
     binds.push(Number(row.version) + 1, t);
-    stmts.push(row.fresh ? syncUpdateStmt(k.table, sets, binds, "uuid = ? AND version = ?", [uuid, Number(row.version)]) : syncUpdateStmt(k.table, sets, binds, "id = ? AND version = ?", [row.id, Number(row.version)]));
+    stmts.push(syncUpdateStmt(k.table, sets, binds, "store_id = ? AND uuid = ? AND version = ?", [ctx.storeId, uuid, Number(row.version)]));
     outcome.push({ uuid, kind: "accept", stmt: stmts.length - 1 });
     pending.set(uuid, { ...row, version: Number(row.version) + 1, deleted_at: k.soft ? deletedAt : row.deleted_at });
   }
@@ -4883,13 +4825,9 @@ async function syncApplyProducts(ctx, products, result) {
 }
 async function syncProductsOnce(ctx, list, result) {
   const sid = ctx.storeId;
-  const [own, foreign] = await ctx.db.batch([
-    ["SELECT id, uuid, barcode FROM kassa_products WHERE store_id = ?", [sid]],
-    [`SELECT uuid FROM kassa_products WHERE (store_id IS NOT ? ) AND uuid IN ${IN_JSON}`, [sid, J(list.map((p) => p.uuid))]]
-  ]);
-  const byUuid = new Map((own.results || []).map((p) => [p.uuid, p]));
-  const byBarcode = new Map((own.results || []).map((p) => [p.barcode, p.id ?? p.uuid]));
-  const elsewhere = new Set((foreign.results || []).map((p) => p.uuid));
+  const own = await ctx.db.all("SELECT id, uuid, barcode FROM kassa_products WHERE store_id = ?", sid);
+  const byUuid = new Map(own.map((p) => [p.uuid, p]));
+  const byBarcode = new Map(own.map((p) => [p.barcode, p.id ?? p.uuid]));
   const t = nowDb();
   const stmts = [];
   const rejected = [];
@@ -4897,7 +4835,6 @@ async function syncProductsOnce(ctx, list, result) {
   let fresh = 0;
   for (const p of list) {
     const row = byUuid.get(p.uuid) ?? null;
-    if (!row && elsewhere.has(p.uuid)) continue;
     const barcode = p.barcode === null || p.barcode === void 0 || p.barcode === false ? "" : typeof p.barcode === "object" ? "" : String(p.barcode === true ? "1" : p.barcode);
     const holder = byBarcode.get(barcode);
     const self = row ? row.id ?? row.uuid : null;
@@ -4981,7 +4918,7 @@ async function syncDocRefs(ctx, docs, type) {
   ].filter(([key]) => uuids[key].size);
   const docUuids = docs.map((d) => d.uuid);
   const res = await ctx.db.batch([
-    [`SELECT uuid FROM ${SYNC_DOC_TABLES[type]} WHERE uuid IN ${IN_JSON}`, [J(docUuids)]],
+    [`SELECT uuid FROM ${SYNC_DOC_TABLES[type]} WHERE store_id = ? AND uuid IN ${IN_JSON}`, [sid, J(docUuids)]],
     ...queries.map(([key, sql]) => [sql, [sid, J([...uuids[key]])]])
   ]);
   const maps = {};
@@ -5029,15 +4966,15 @@ async function syncApplyDocs(ctx, type, list, result) {
     if (!isConstraintError(e)) throw e;
     together = false;
   }
+  const known = (uuid) => ctx.db.first(`SELECT 1 AS x FROM ${SYNC_DOC_TABLES[type]} WHERE store_id = ? AND uuid = ?`, ctx.storeId, uuid);
   for (const p of plan) {
     if (p.status === "created" && !together) {
-      const again = await ctx.db.first(`SELECT 1 AS x FROM ${SYNC_DOC_TABLES[type]} WHERE uuid = ?`, p.d.uuid);
-      if (again) p.status = "duplicate";
+      if (await known(p.d.uuid)) p.status = "duplicate";
       else {
         try {
           await ctx.db.batchWrite(p.stmts);
         } catch (e) {
-          if (!isConstraintError(e) || !await ctx.db.first(`SELECT 1 AS x FROM ${SYNC_DOC_TABLES[type]} WHERE uuid = ?`, p.d.uuid)) throw e;
+          if (!isConstraintError(e) || !await known(p.d.uuid)) throw e;
           p.status = "duplicate";
         }
       }
@@ -5066,7 +5003,7 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
     stmts.push(num.counter);
     stmts.push([
       `INSERT INTO kassa_sales (number, employee_id, customer, payment, total, cost_total, received, change_amount, client_uuid, client_total, synced_at, uuid, store_id, created_at, updated_at)
-       VALUES (${num.number}, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?11 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kassa_sales WHERE client_uuid = ?11) THEN ?11 END, ?12, ?13, ?14, ?2, ?15, ?16)`,
+       VALUES (${num.number}, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?11 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kassa_sales WHERE store_id = ?2 AND client_uuid = ?11) THEN ?11 END, ?12, ?13, ?14, ?2, ?15, ?16)`,
       [
         syncInt(d.number ?? 0),
         sid,
@@ -5090,7 +5027,8 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
       const itemUuid = isSyncUuid(i.uuid) ? i.uuid : null;
       stmts.push([
         `INSERT INTO kassa_sale_items (sale_id, product_id, name, qty, price, cost, shortage, store_id, uuid)
-         VALUES ((SELECT id FROM kassa_sales WHERE uuid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?9 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kassa_sale_items WHERE uuid = ?9) THEN ?9 END)`,
+         VALUES ((SELECT id FROM kassa_sales WHERE store_id = ?8 AND uuid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+           CASE WHEN ?9 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kassa_sale_items WHERE store_id = ?8 AND uuid = ?9) THEN ?9 END)`,
         [uuid, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Позиция", Math.max(1, syncInt(i.qty ?? 1)), syncInt(i.price ?? 0), syncInt(i.cost ?? 0), syncInt(i.shortage ?? 0), sid, itemUuid]
       ]);
     }
@@ -5113,8 +5051,8 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
     ]);
     for (const [i, saleItemId] of lines) {
       stmts.push([
-        "INSERT INTO kassa_return_items (return_id, sale_item_id, product_id, name, qty, price, cost, store_id) VALUES ((SELECT id FROM kassa_returns WHERE uuid = ?), ?, ?, ?, ?, ?, ?, ?)",
-        [uuid, saleItemId, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Позиция", Math.max(1, syncInt(i.qty ?? 1)), syncInt(i.price ?? 0), syncInt(i.cost ?? 0), sid]
+        "INSERT INTO kassa_return_items (return_id, sale_item_id, product_id, name, qty, price, cost, store_id) VALUES ((SELECT id FROM kassa_returns WHERE store_id = ? AND uuid = ?), ?, ?, ?, ?, ?, ?, ?)",
+        [sid, uuid, saleItemId, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Позиция", Math.max(1, syncInt(i.qty ?? 1)), syncInt(i.price ?? 0), syncInt(i.cost ?? 0), sid]
       ]);
     }
     return stmts;
@@ -5128,8 +5066,8 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
     ]);
     for (const i of items) {
       stmts.push([
-        "INSERT INTO kassa_income_items (income_id, product_id, name, qty, cost, store_id) VALUES ((SELECT id FROM kassa_incomes WHERE uuid = ?), ?, ?, ?, ?, ?)",
-        [uuid, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Товар", syncInt(i.qty ?? 0), syncInt(i.cost ?? 0), sid]
+        "INSERT INTO kassa_income_items (income_id, product_id, name, qty, cost, store_id) VALUES ((SELECT id FROM kassa_incomes WHERE store_id = ? AND uuid = ?), ?, ?, ?, ?, ?)",
+        [sid, uuid, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Товар", syncInt(i.qty ?? 0), syncInt(i.cost ?? 0), sid]
       ]);
     }
     return stmts;
@@ -5143,8 +5081,8 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
     ]);
     for (const i of items) {
       stmts.push([
-        "INSERT INTO kassa_audit_items (audit_id, product_id, name, expected, actual, cost, store_id) VALUES ((SELECT id FROM kassa_audits WHERE uuid = ?), ?, ?, ?, ?, ?, ?)",
-        [uuid, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Товар", syncInt(i.expected ?? 0), syncInt(i.actual ?? 0), syncInt(i.cost ?? 0), sid]
+        "INSERT INTO kassa_audit_items (audit_id, product_id, name, expected, actual, cost, store_id) VALUES ((SELECT id FROM kassa_audits WHERE store_id = ? AND uuid = ?), ?, ?, ?, ?, ?, ?)",
+        [sid, uuid, ref("products", i.product_uuid), syncStr(i.name ?? "", 80) ?? "Товар", syncInt(i.expected ?? 0), syncInt(i.actual ?? 0), syncInt(i.cost ?? 0), sid]
       ]);
     }
     return stmts;
@@ -5188,8 +5126,9 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
   for (const i of items) {
     stmts.push([
       `INSERT INTO restaurant_order_items (store_id, order_id, batch, dish_id, name, price, qty, comment, status, sent_at, cooking_at, ready_at, served_at, cancelled_at, created_at, updated_at)
-       VALUES (?, (SELECT id FROM restaurant_orders WHERE uuid = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, (SELECT id FROM restaurant_orders WHERE store_id = ? AND uuid = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        sid,
         sid,
         uuid,
         Math.max(1, syncInt(i.batch ?? 1)),
@@ -5212,7 +5151,7 @@ function syncDocStmts(ctx, type, { uuid, doc: d, items }, ref) {
   return stmts;
 }
 
-// ---------------------------------------------------------------- локальный сервер (restaurant)
+// ---------------------------------------------------------------- основной сервер
 async function syncPending(ctx) {
   const r = await ctx.db.first(
     `SELECT
@@ -5224,7 +5163,7 @@ async function syncPending(ctx) {
       (SELECT COUNT(*) FROM restaurant_categories WHERE store_id = ?1 AND synced_at IS NULL)
         + (SELECT COUNT(*) FROM restaurant_dishes WHERE store_id = ?1 AND synced_at IS NULL)
         + (SELECT COUNT(*) FROM restaurant_tables WHERE store_id = ?1 AND synced_at IS NULL)
-        + (SELECT COUNT(*) FROM kassa_employees WHERE store_id = ?1 AND synced_at IS NULL)
+        + (SELECT COUNT(*) FROM kassa_employees WHERE store_id = ?1 AND role <> 'owner' AND synced_at IS NULL)
         + (CASE WHEN EXISTS (SELECT 1 FROM restaurant_settings WHERE store_id = ?1 AND synced_at IS NOT NULL) THEN 0 ELSE 1 END) AS menu`,
     ctx.storeId
   );
@@ -5330,7 +5269,7 @@ function syncRemote(ctx, settings) {
       data = null;
     }
     const message = isObj(data) && typeof data.message === "string" ? data.message : "";
-    if (res.status === 401) throw new SyncError("Онлайн-сервер не принял sync-токен: у воркеров restaurant и restaurant-online должен быть один и тот же секрет SYNC_TOKEN");
+    if (res.status === 401) throw new SyncError("Онлайн-сервер не принял sync-токен: у обоих серверов должно быть одно и то же значение (секрет SYNC_TOKEN)");
     if (res.status === 404) throw new SyncError(`По адресу ${url} нет онлайн-сервера ресторана` + (message ? `: ${message}` : " — проверьте адрес и DEPLOY_MODE=online на нём"));
     if (res.status >= 400) throw new SyncError(`Онлайн-сервер ответил ошибкой ${res.status}` + (message ? `: ${message}` : ""));
     if (res.status >= 300) throw new SyncError(`Онлайн-сервер ответил перенаправлением (${res.status}) — проверьте адрес`);
@@ -5352,26 +5291,30 @@ async function syncClientRun(ctx, trigger = "manual") {
     if (deployModeOf(ctx.env) === "online") throw new SyncError("Это онлайн-сервер: синхронизацию запускает локальный сервер ресторана");
     const remote = syncRemote(ctx, await getSettings(ctx));
     await syncEnsureUuids(ctx);
-    const rejected = [];
+    const rejected = /* @__PURE__ */ new Map(); // «тип|uuid» → ответ сервера; принятое в следующей пачке отсюда уходит
     for (let round = 0; round < 1e3; round++) {
       const { payload, manifest, more } = await syncBuildPush(ctx, SYNC_BATCH, round === 0);
       if (manifest.empty) break;
       const response = await remote("POST", "push", payload);
       const accepted = await syncMarkDelivered(ctx, manifest, response);
-      for (const type of SYNC_DOC_TYPES) sent[type] += countOf(isObj(response.accepted) ? response.accepted[type] : null);
+      for (const r of listOf(response.rejected).filter(isObj)) rejected.set(`${r.type}|${r.uuid}`, r);
+      for (const type of SYNC_DOC_TYPES) {
+        const uuids = listOf(isObj(response.accepted) ? response.accepted[type] : null);
+        sent[type] += uuids.length;
+        for (const uuid of uuids) rejected.delete(`${type}|${uuid}`);
+      }
       sent.products += phpInt(response.products ?? 0);
       sent.menu += countOf(isObj(response.master) ? response.master.accepted : null);
       sent.conflicts += countOf(isObj(response.master) ? response.master.conflicts : null);
-      sent.rejected += countOf(response.rejected);
-      rejected.push(...listOf(response.rejected));
+      sent.rejected = rejected.size;
       if (!more || accepted === 0) break;
     }
     received = await syncApplyPull(ctx, await remote("GET", "pull"));
-    const messages = [...new Set(rejected.map((r) => isObj(r) ? r.message : null).filter(Boolean))].slice(0, 3).join("; ");
-    await syncLogFinish(ctx, logId, rejected.length ? "failed" : "ok", {
+    const messages = [...new Set([...rejected.values()].map((r) => r.message).filter(Boolean))].slice(0, 3).join("; ");
+    await syncLogFinish(ctx, logId, rejected.size ? "failed" : "ok", {
       sent,
       received,
-      error: rejected.length ? `Онлайн-сервер не принял ${rejected.length} зап.: ${messages}` : null
+      error: rejected.size ? `Онлайн-сервер не принял ${rejected.size} зап.: ${messages}` : null
     });
   } catch (e) {
     if (!(e instanceof SyncError)) console.error("restaurant sync error:", e);
@@ -5400,6 +5343,7 @@ async function syncBuildPush(ctx, limit, first) {
   }
   const finalOrders = `SELECT id FROM restaurant_orders WHERE store_id = ?1 AND status IN ('paid', 'cancelled') AND synced_at IS NULL ORDER BY id LIMIT ?2`;
   const firstSales = `SELECT id FROM kassa_sales WHERE store_id = ?1 AND cloud_synced_at IS NULL ORDER BY id LIMIT ?2`;
+  const firstReturns = `SELECT id FROM kassa_returns WHERE store_id = ?1 AND cloud_synced_at IS NULL ORDER BY id LIMIT ?2`;
   const [ordersR, salesR, extraR, returnsR, incomesR, auditsR] = await ctx.db.batch([
     [
       `SELECT o.*, t.uuid AS table_uuid, w.uuid AS waiter_uuid, s.uuid AS sale_uuid, c.uuid AS closed_by_uuid FROM restaurant_orders o
@@ -5409,14 +5353,17 @@ async function syncBuildPush(ctx, limit, first) {
       [sid, limit]
     ],
     [`SELECT s.*, e.uuid AS employee_uuid FROM kassa_sales s LEFT JOIN kassa_employees e ON e.id = s.employee_id WHERE s.id IN (${firstSales}) ORDER BY s.id`, [sid, limit]],
+    // чеки этих заказов и возвратов — в том же пакете: заказ связывается с чеком, а возврат без своего чека не принимается
     [
       `SELECT s.*, e.uuid AS employee_uuid FROM kassa_sales s LEFT JOIN kassa_employees e ON e.id = s.employee_id
-       WHERE s.store_id = ?1 AND s.cloud_synced_at IS NULL AND s.id IN (SELECT sale_id FROM restaurant_orders WHERE id IN (${finalOrders})) AND s.id NOT IN (${firstSales}) ORDER BY s.id`,
+       WHERE s.store_id = ?1 AND s.cloud_synced_at IS NULL AND s.id NOT IN (${firstSales})
+         AND (s.id IN (SELECT sale_id FROM restaurant_orders WHERE id IN (${finalOrders})) OR s.id IN (SELECT sale_id FROM kassa_returns WHERE id IN (${firstReturns})))
+       ORDER BY s.id`,
       [sid, limit]
     ],
     [
       `SELECT r.*, e.uuid AS employee_uuid, s.uuid AS sale_uuid FROM kassa_returns r LEFT JOIN kassa_employees e ON e.id = r.employee_id
-       LEFT JOIN kassa_sales s ON s.id = r.sale_id AND s.store_id = r.store_id WHERE r.store_id = ? AND r.cloud_synced_at IS NULL ORDER BY r.id LIMIT ?`,
+       LEFT JOIN kassa_sales s ON s.id = r.sale_id AND s.store_id = r.store_id WHERE r.id IN (${firstReturns}) ORDER BY r.id`,
       [sid, limit]
     ],
     [`SELECT d.*, e.uuid AS employee_uuid FROM kassa_incomes d LEFT JOIN kassa_employees e ON e.id = d.employee_id WHERE d.store_id = ? AND d.cloud_synced_at IS NULL ORDER BY d.id LIMIT ?`, [sid, limit]],
@@ -5653,14 +5600,13 @@ async function syncApplyPull(ctx, data) {
   const categoryUuids = new Set((await ctx.db.all("SELECT uuid FROM restaurant_categories WHERE store_id = ?", sid)).map((r) => r.uuid));
   for (const kind of ["categories", "dishes", "tables", "staff"]) {
     const k = SYNC_KINDS[kind];
-    const { mine, anywhere } = loaded[kind];
+    const { mine, owners } = loaded[kind];
     for (const r of rowsOf(kind)) {
-      if (kind === "staff" && (!SYNC_STAFF_ROLES.includes(r.role) || typeof r.pin !== "string")) continue;
       const uuid = r.uuid;
-      if (!isSyncUuid(uuid)) continue;
+      if (!isSyncUuid(uuid) || kind === "staff" && !isStaffRow(r) || owners.has(uuid)) continue;
       const m = mine.get(uuid) ?? null;
       const deleted = phpBool(r.deleted ?? false);
-      if (!m && (deleted || anywhere.has(uuid))) continue;
+      if (!m && deleted) continue;
       if (m && !m.synced_at && Number(m.version) === phpInt(r.version ?? 0)) continue;
       const values = k.fill(r);
       if (k.soft) values.deleted_at = deleted ? m && m.deleted_at || t : null;
@@ -5676,12 +5622,10 @@ async function syncApplyPull(ctx, data) {
       sets.push("version", "synced_at", "updated_at");
       binds.push(phpInt(r.version ?? 1), t, t);
       if (m) {
-        stmts.push(syncUpdateStmt(k.table, sets, binds, m.id ? "id = ?" : "uuid = ?", [m.id || uuid]));
+        stmts.push(syncUpdateStmt(k.table, sets, binds, "store_id = ? AND uuid = ?", [sid, uuid]));
+        // новый PIN или другая роль закрывают прежние входы сотрудника, как и при правке в админке
+        if (kind === "staff" && m.id && (m.pin !== values.pin || m.role !== values.role)) stmts.push(["DELETE FROM kassa_tokens WHERE employee_id = ?", [m.id]]);
       } else {
-        if (kind === "staff" && !sets.includes("pin")) {
-          sets.push("pin");
-          binds.push("");
-        }
         sets.push("uuid", "store_id", "created_at");
         binds.push(uuid, sid, t);
         stmts.push(syncInsertStmt(k.table, sets, binds));
@@ -5692,7 +5636,7 @@ async function syncApplyPull(ctx, data) {
     }
   }
   // отключённые на онлайн-сервере сотрудники сразу теряют вход
-  stmts.push(["DELETE FROM kassa_tokens WHERE employee_id IN (SELECT id FROM kassa_employees WHERE store_id = ? AND active = 0)", [sid]]);
+  stmts.push(["DELETE FROM kassa_tokens WHERE employee_id IN (SELECT id FROM kassa_employees WHERE store_id = ? AND role <> 'owner' AND active = 0)", [sid]]);
   await ctx.db.batchWrite(stmts);
   return changed;
 }
@@ -5704,25 +5648,37 @@ function syncOnlyLocal(ctx) {
   if (deployModeOf(ctx.env) === "online") throw new HttpError(409, "Это онлайн-сервер: синхронизацию запускает локальный сервер ресторана");
 }
 var isLocalHost = (h) => h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h.endsWith(".localhost");
+function urlOrNull(text) {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+}
 async function handleAdminSync(ctx, req, seg, settings) {
   const m = req.method;
   const body = ctx._body || {};
   if (seg.length === 1 && m === "GET") return json(await adminSyncShow(ctx));
   if (seg.length === 1 && m === "PUT") {
     syncOnlyLocal(ctx);
-    const data = validate(body, { url: "required|string|max:200", token: "nullable|string|min:20|max:200" });
-    const url = String(data.url).trim().replace(/\/+$/, "");
-    let parsed = null;
-    try {
-      parsed = new URL(url);
-    } catch {
-    }
-    if (!parsed || !/^https?:$/.test(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
-      fail("url", "Поле «адрес онлайн-сервера» должно быть адресом вида https://…");
-    }
+    const data = validate(body, { url: "required|string|max:200", token: "nullable|string|max:200" });
+    const url = data.url.replace(/\/+$/, "");
+    const parsed = urlOrNull(url);
+    if (!parsed || !/^https?:$/.test(parsed.protocol)) fail("url", "Поле «адрес онлайн-сервера» должно быть адресом вида https://…");
     if (parsed.protocol !== "https:" && !isLocalHost(parsed.hostname)) fail("url", "Нужен адрес с https:// — токен нельзя передавать открытым текстом");
-    if (String(data.token ?? "").trim() !== "") fail("token", SYNC_TOKEN_SECRET_HINT);
-    if (!syncToken(ctx.env)) fail("token", SYNC_TOKEN_MISSING);
+    if (parsed.username || parsed.password || /[?#]/.test(url)) {
+      fail("url", "Нужен только адрес сервера, например https://restoran.example.uz — без логина, пароля и параметров");
+    }
+    // токен уходит по этому адресу: новый адрес задаёт только тот, кто знает токен, иначе его можно было бы увести на чужой сервер
+    const secret = syncToken(ctx.env);
+    if (!secret) fail("token", SYNC_TOKEN_MISSING);
+    if (data.token) {
+      if (!hashEquals(await sha256Hex(data.token), await sha256Hex(secret))) fail("token", "Sync-токен не совпадает с секретом SYNC_TOKEN этого сервера");
+    } else if (!settings.sync_url) {
+      fail("token", "Введите sync-токен — тот же, что в секрете SYNC_TOKEN");
+    } else if (parsed.origin !== urlOrNull(settings.sync_url)?.origin) {
+      fail("token", "Адрес сервера изменился — введите sync-токен ещё раз: сохранённый на новый адрес не отправляется");
+    }
     await ctx.db.run("UPDATE restaurant_settings SET sync_url = ?, sync_token = NULL, updated_at = ? WHERE id = ?", url, nowDb(), settings.id);
     return json(await adminSyncShow(ctx));
   }
@@ -5743,7 +5699,7 @@ async function handleAdminSync(ctx, req, seg, settings) {
     return json({ ok, run, status: await syncStatus(ctx), ...ok ? {} : { message: run.error } }, ok ? 200 : 422);
   }
   if (seg.length === 2 && seg[1] === "token" && (m === "POST" || m === "DELETE")) {
-    throw new HttpError(409, "Sync-токен задаётся секретом SYNC_TOKEN у воркеров restaurant и restaurant-online (wrangler secret put SYNC_TOKEN), а не в админке");
+    throw new HttpError(409, "Sync-токен задаётся секретом SYNC_TOKEN (wrangler secret put SYNC_TOKEN), а не в админке");
   }
   throw notFound("Маршрут не найден");
 }
@@ -5772,12 +5728,23 @@ async function scheduledSync(env, scheduledTime) {
 async function handleRestaurantApi(ctx, req, url, sub) {
   const seg = sub.split("/").filter(Boolean);
   const m = req.method;
+  if (seg[0] === "sync") {
+    // по адресу, до проверки токена: со случайным токеном в каждом запросе у счётчика по токену не было бы предела
+    await rateLimit(ctx, "sync", ctx.ip);
+    return handleSyncServer(ctx, req, seg.slice(1));
+  }
   const body = m === "POST" || m === "PUT" || m === "DELETE" ? await readBody(req) : {};
   ctx._body = body;
-  if (seg.length === 1 && seg[0] === "options" && m === "GET") return restOptions(ctx, url);
-  if (seg.length === 1 && seg[0] === "login" && m === "POST") return restLogin(ctx, body);
-  if (seg[0] === "sync") return handleSyncServer(ctx, req, seg.slice(1));
+  if (seg.length === 1 && seg[0] === "options" && m === "GET") {
+    await rateLimit(ctx, "public", ctx.ip);
+    return restOptions(ctx, url);
+  }
+  if (seg.length === 1 && seg[0] === "login" && m === "POST") {
+    await rateLimitLogin(ctx, body);
+    return restLogin(ctx, body);
+  }
   await authenticate(ctx, req);
+  await rateLimitApi(ctx, req);
   if (seg.length === 1 && seg[0] === "logout" && m === "POST") {
     await ctx.db.run("DELETE FROM kassa_tokens WHERE id = ?", ctx.token.id);
     return json({ ok: true });
@@ -5797,11 +5764,11 @@ async function handleRestaurantApi(ctx, req, url, sub) {
   }
   throw notFound("Маршрут не найден");
 }
-// ---------------------------------------------------------------- демо-ресторан (воркер restaurant-demo, DEMO=1)
+// ---------------------------------------------------------------- демо-ресторан (отдельный воркер с DEMO=1)
 /*
  * Порт RestaurantDemoService: «Навруз» — 22 блюда в 5 категориях, 8 столиков, по сотруднику каждой роли,
  * оплаченные заказы за две недели (чеки kassa_sales с № 1001) и открытые заказы в разных статусах.
- * Своя база restaurant-demo, боевые базы не трогает. Данные создаются при первом запросе и пересоздаются
+ * База у демо своя, рабочие данные оно не трогает. Данные создаются при первом запросе и пересоздаются
  * относительно текущего времени, когда демо простаивает DEMO_IDLE_MINUTES (никто не работал с ним):
  * следующий посетитель видит «живой» ресторан. Сотрудники, категории, блюда и столики — с постоянными id,
  * поэтому экран входа, открытый до пересоздания, продолжает работать.
@@ -5859,7 +5826,7 @@ var DEMO_OPEN = [
 ];
 /** Таблицы демо-базы: сначала зависимые (внешние ключи). */
 var DEMO_WIPE = [
-  "kassa_tokens", "kassa_login_attempts", "restaurant_terminal_payments", "restaurant_print_jobs", "restaurant_order_items", "restaurant_kitchen_tickets",
+  "cache", "kassa_tokens", "restaurant_terminal_payments", "restaurant_print_jobs", "restaurant_order_items", "restaurant_kitchen_tickets",
   "restaurant_orders", "restaurant_dishes", "restaurant_categories", "restaurant_tables", "restaurant_settings", "restaurant_sync_logs",
   "kassa_audit_items", "kassa_audits", "kassa_income_items", "kassa_incomes", "kassa_return_items", "kassa_returns", "kassa_sale_items", "kassa_sales",
   "kassa_products", "kassa_employees", "kassa_stores"
@@ -6195,7 +6162,7 @@ self.addEventListener('fetch', (event) => {
   });
 }
 var escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-/** Главная демо-версии: четыре приложения и их PIN. Данные — в отдельной базе restaurant-demo. */
+/** Главная демо-версии: четыре приложения и их PIN. */
 function demoLanding(base) {
   const apps = [["admin", "1111"], ["waiter", "2222"], ["kitchen", "3333"], ["cashier", "4444"]];
   const cards = apps.map(([app, pin]) => `
@@ -6251,7 +6218,7 @@ async function onlineStatus(env) {
   try {
     await env.DB.prepare("SELECT 1").first();
   } catch (e) {
-    console.error("restaurant-online: база недоступна", e);
+    console.error("restaurant sync: база недоступна", e);
     database = "error";
   }
   return json({
@@ -6267,13 +6234,13 @@ async function onlineStatus(env) {
 function apiError(e) {
   if (e instanceof ValidationError) return json({ message: e.message, errors: e.errors }, 422);
   if (e instanceof ConflictError) return json({ message: e.message, order_id: e.orderId ?? null }, 409);
-  if (e instanceof HttpError) return json({ message: e.message, ...e.extra || {} }, e.status);
+  if (e instanceof HttpError) return json({ message: e.message, ...e.extra || {} }, e.status, e.headers);
   console.error("restaurant worker error:", e);
   return json({ message: "Ошибка сервера" }, 500);
 }
 var redirectTo = (loc) => new Response(null, { status: 302, headers: { Location: loc } });
 var pageNotFound = () => new Response("Страница не найдена", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
-/** Файл из статических ресурсов воркера (cloudflare/public): страницы приложений и assets. */
+/** Файл из статических ресурсов воркера (public/): страницы приложений и assets. */
 async function assetFetch(env, req, assetPath, cacheControl = null) {
   if (!env.ASSETS || req.method !== "GET" && req.method !== "HEAD") return pageNotFound();
   const u = new URL(req.url);
@@ -6338,6 +6305,8 @@ async function mainFetch(req, env) {
     if (isDemoEnv(env)) await demoFresh(env);
     const ctx = new Ctx(env, new Db(env.DB));
     ctx.base = base;
+    ctx.ip = req.headers.get("CF-Connecting-IP") || "127.0.0.1";
+    ctx.guard = new PinGuard(ctx.db, req, nowMs(), base + "/api");
     const sub = rest.slice(("/api/" + group).length) || "/";
     let res;
     try {

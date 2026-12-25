@@ -225,9 +225,11 @@ test("sync-воркер: только API синхронизации по ток
 });
 
 test("синхронизация: меню, заказы и чеки в sync-базе, повтор без дублей", async () => {
-  const typed = await call("main", "PUT", "/api/restaurant/admin/sync", { token: ctx.admin, body: { url: url("online", ""), token: "rs_" + "x".repeat(40) } });
-  assert.equal(typed.status, 422, "токен в админке не принимается — только секрет");
-  await ok("main", "PUT", "/api/restaurant/admin/sync", { token: ctx.admin, body: { url: url("online", "") } });
+  const connect = (body) => call("main", "PUT", "/api/restaurant/admin/sync", { token: ctx.admin, body: { url: url("online", ""), ...body } });
+  assert.equal((await connect({})).status, 422, "адрес впервые — нужен токен");
+  assert.equal((await connect({ token: "rs_" + "x".repeat(40) })).status, 422, "это не секрет SYNC_TOKEN");
+  assert.equal((await connect({ token: SYNC_TOKEN })).status, 200);
+  assert.equal((await connect({})).status, 200, "адрес прежний — токен второй раз не нужен");
   assert.deepEqual(sql("main", "SELECT sync_token FROM restaurant_settings"), [{ sync_token: null }]);
   // до первой синхронизации у sync-базы заготовка магазина; первая отправка передаёт ей ресторан «Ablazov»
   const ping = await ok("main", "POST", "/api/restaurant/admin/sync/ping", { token: ctx.admin });
@@ -235,12 +237,8 @@ test("синхронизация: меню, заказы и чеки в sync-б�
   const run = await ok("main", "POST", "/api/restaurant/admin/sync/run", { token: ctx.admin });
   assert.equal(run.ok, true, JSON.stringify(run));
   assert.match((await ok("main", "POST", "/api/restaurant/admin/sync/ping", { token: ctx.admin })).message, /«Ablazov»/);
-  const count = () => ({
-    orders: sql("online", "SELECT COUNT(*) AS c FROM restaurant_orders")[0].c,
-    sales: sql("online", "SELECT COUNT(*) AS c FROM kassa_sales")[0].c,
-    items: sql("online", "SELECT COUNT(*) AS c FROM restaurant_order_items")[0].c,
-    dishes: sql("online", "SELECT COUNT(*) AS c FROM restaurant_dishes")[0].c
-  });
+  const count = () => sql("online", `SELECT (SELECT COUNT(*) FROM restaurant_orders) AS orders, (SELECT COUNT(*) FROM kassa_sales) AS sales,
+    (SELECT COUNT(*) FROM restaurant_order_items) AS items, (SELECT COUNT(*) FROM restaurant_dishes) AS dishes`)[0];
   assert.deepEqual(count(), { orders: 2, sales: 2, items: 2, dishes: 1 });
   assert.deepEqual(sql("online", "SELECT number FROM kassa_sales ORDER BY number").map((r) => r.number), [1001, 1002]);
   assert.deepEqual(sql("online", "SELECT name FROM kassa_stores").map((r) => r.name), ["Ablazov"]);

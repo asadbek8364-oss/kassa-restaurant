@@ -6,6 +6,8 @@
   "name": "restaurant",
   "main": "../restaurant/src/worker.js",
   "compatibility_date": "2025-09-01",
+  // онлайн-сервер может быть таким же воркером: без этого флага Cloudflare не пускает запрос к нему (ошибка 1042)
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "assets": { "directory": "../restaurant/public", "binding": "ASSETS", "run_worker_first": true },

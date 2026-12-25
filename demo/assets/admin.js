@@ -223,12 +223,14 @@
     const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen', seller: R.worker ? '' : '/kassa/' }; // адрес приложения роли (подпись)
     const me = R.me.employee;
     const foreignAdmin = (e) => e.role === 'admin' && me.role !== 'owner' && e.id !== me.id; // другого администратора меняет владелец
+    // владелец меняет свой PIN в «Кассе и складе»; в версии для Cloudflare её рядом нет — меняет здесь
+    const elsewhere = (e) => e.global && !(R.worker && e.id === me.id);
     view(html`<section class="card"><div class="card-h"><h2>Команда</h2><span class="sub">Вход по PIN: роль определяет, какое приложение откроется</span></div>
       <div class="list">${d.staff.map((e) => html`<div class="list-row${e.active ? '' : ' off'}">
         <span class="avatar sm ${e.role}">${R.initials(e.name)}</span>
         <div class="grow"><div class="t">${e.name}${e.active ? '' : html` <span class="pill">отключён</span>`}${e.global ? html` <span class="pill violet">все рестораны</span>` : ''}</div>
           <div class="s">${[e.role_name, home[e.role], e.phone].filter(Boolean).join(' · ')}</div></div>
-        ${e.global ? '' : foreignAdmin(e) ? html`<span class="sub">меняет владелец</span>` : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
+        ${elsewhere(e) ? '' : foreignAdmin(e) ? html`<span class="sub">меняет владелец</span>` : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
           ${e.id === me.id ? '' : html`<button class="btn btn-sm${e.active ? '' : ' btn-soft'}" data-act="toggleStaff" data-id="${e.id}">${e.active ? 'Отключить' : 'Вернуть'}</button>`}`}
       </div>`)}</div></section>`);
   }
@@ -441,7 +443,7 @@
         : sy.pending_total ? html`<p class="pill ${sy.attention ? 'bad' : 'warn'}">Ждут отправки: заказы ${sy.pending.orders}, продажи ${sy.pending.sales}, склад ${sy.pending.stock}, справочники ${sy.pending.menu}</p>` : html`<p class="pill ok">Всё отправлено</p>`}
       <form data-submit="saveSync" style="margin-top:12px">
         <div class="row2"><div class="field"><label for="y-url">Адрес онлайн-сервера</label><input class="input mono" id="y-url" name="url" type="url" required value="${sy.url || ''}" placeholder="https://restoran.example.uz"></div>
-          <div class="field"><label for="y-token">Sync-токен</label><input class="input mono" id="y-token" name="token" autocomplete="off" placeholder="${R.worker ? (sy.token_set ? 'задан секретом SYNC_TOKEN — нужен, только если меняете адрес' : 'сначала задайте секрет SYNC_TOKEN') : sy.token_set ? 'сохранён — введите новый, чтобы заменить' : 'rs_… из онлайн-админки'}"></div></div>
+          <div class="field"><label for="y-token">Sync-токен</label><input class="input mono" id="y-token" name="token" autocomplete="off" placeholder="${R.worker ? (!sy.token_set ? 'сначала задайте секрет SYNC_TOKEN' : sy.url ? 'задан секретом SYNC_TOKEN — нужен, только если меняете адрес' : 'тот же, что в секрете SYNC_TOKEN') : sy.token_set ? 'сохранён — введите новый, чтобы заменить' : 'rs_… из онлайн-админки'}"></div></div>
         <div class="form-actions" style="justify-content:flex-start"><button class="btn btn-primary">Сохранить</button>
           <button type="button" class="btn" data-act="syncPing"${raw(sy.configured ? '' : ' disabled')}>Проверить связь</button>
           <button type="button" class="btn" data-act="syncNow"${raw(sy.configured ? '' : ' disabled')}>Синхронизировать сейчас</button></div>
@@ -526,7 +528,7 @@
       R.modal(html`<h2>${e ? e.name : 'Новый сотрудник'}</h2><form data-submit="saveStaff" data-id="${e ? e.id : ''}">
         <div class="field"><label for="e-name">Имя</label><input class="input" id="e-name" name="name" required maxlength="60" value="${e ? e.name : ''}" autofocus></div>
         <div class="row2"><div class="field"><label for="e-role">Роль</label><select class="select" id="e-role" name="role">
-            ${[['waiter', 'Официант — /waiter'], ['cashier', 'Кассир — /cashier'], ['cook', 'Повар — /kitchen'], ['admin', 'Администратор — /admin']].map(([v, l]) => html`<option value="${v}"${raw(e && e.role === v ? ' selected' : '')}>${l}</option>`)}</select></div>
+            ${(e && e.role === 'owner' ? [['owner', 'Владелец — /admin']] : [['waiter', 'Официант — /waiter'], ['cashier', 'Кассир — /cashier'], ['cook', 'Повар — /kitchen'], ['admin', 'Администратор — /admin']]).map(([v, l]) => html`<option value="${v}"${raw(e && e.role === v ? ' selected' : '')}>${l}</option>`)}</select></div>
           <div class="field"><label for="e-phone">Телефон</label><input class="input" id="e-phone" name="phone" maxlength="20" value="${e ? e.phone || '' : ''}" inputmode="tel"></div></div>
         <div class="field"><label for="e-pin">${e ? 'Новый PIN (оставьте пустым, чтобы не менять)' : 'PIN (4–6 цифр)'}</label>
           <input class="input mono" id="e-pin" name="pin" inputmode="numeric" maxlength="6" autocomplete="off"${raw(e ? '' : ' required')}>
