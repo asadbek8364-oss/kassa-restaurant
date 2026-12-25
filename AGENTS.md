@@ -16,6 +16,22 @@ Open-source POS system (200+ stars). Laravel 13 + Inertia 3.0 + React 19.
 
 **Tags follow semver:** `v1.0.0`, `v2.1.0`, etc.
 
+## Two Versions: Regular Server and Cloudflare Workers
+
+«Касса и склад» and «Ресторан» exist here in two versions, and the user picks which one to install. `README.md` explains the choice, the differences and both installs. Keep both working; do not remove or merge one into the other.
+
+- **Regular server** — the Laravel app in the repository root (everything below, unless it says otherwise).
+- **Cloudflare Workers** — `worker/`: JavaScript Workers + D1, no PHP. `worker/kassa` and `worker/restaurant` are two separate apps with their own databases, `worker/shared` is the PIN check for both. Guide: `worker/README.md`.
+
+Rules:
+
+- **One client.** Edit only `public/kassa`, `public/restaurant` and `resources/views/restaurant`, then run `php artisan worker:site` and `php artisan restaurant:demo-site`. `WorkerSiteTest` and `DemoSiteTest` fail when `worker/*/public` or `demo/` lag behind. Differences between the versions hang on `<body data-edition="worker">` (`R.worker` in the restaurant scripts, `PIN_FIELD` in `public/kassa/app.js`).
+- **Two servers.** A rule, field or message of `/api/kassa` or `/api/restaurant` changes in both versions, with a test in both. Exceptions are features that only the regular server has: stock and refunds in the restaurant, network printer, terminal drivers.
+- **D1** has no interactive transactions: write with one `db.batch()` and put the guards into the statements. A statement takes at most 100 parameters, so pass id lists as one JSON parameter (`IDS`/`idList` in `worker/kassa/src/db.js`).
+- **Schema**: besides the Laravel migration add a new file in `worker/*/migrations/`. Never edit an applied one.
+- **Sync format v2** is shared: a Laravel server and a Worker can be paired as main and online server.
+- `worker/ablazov/*.jsonc` are the owner's live Workers. Never deploy them or touch their databases without the owner's explicit word.
+
 ## Stack
 
 - **Backend**: Laravel 13 (composer.json requires PHP ^8.3; CI tests on PHP 8.4)
@@ -31,7 +47,7 @@ Open-source POS system (200+ stars). Laravel 13 + Inertia 3.0 + React 19.
 
 ## CI / Deploy
 
-- **CI validates and tests** — `.github/workflows/deploy.yml` validates Composer, runs `npm run build`, and executes `php artisan test --compact` with PHP 8.4, Node 22, and SQLite. Run `php artisan test` locally before every PR.
+- **CI validates and tests** — `.github/workflows/deploy.yml` validates Composer, runs `npm run build`, and executes `php artisan test --compact` with PHP 8.4, Node 22, and SQLite. Its `worker` job runs `npm test` in `worker/` (no Cloudflare account, nothing is deployed). Run `php artisan test` and, after changes in `worker/`, `npm test` there before every PR.
 - **Push to `main` auto-deploys to production** (`dikasir.web.id` via SSH) — only in the original repository `aryadwiputra/point-of-sales`, other copies skip the deploy job. `.github/workflows/demo-pages.yml` publishes `demo/` to GitHub Pages when it changes on `main`. Never push directly to `main` — use the release process below.
 - Deploy VPS uses Node 24.15 + PHP 8.4 (`php8.4 artisan migrate --force`).
 - npm is the package manager of record (`package-lock.json` committed, `bun.lock` gitignored). CI/deploy run `npm ci`. Don't switch to bun/yarn lockfiles.
@@ -77,10 +93,17 @@ php artisan scramble:clear               # invalidate Scramble OpenAPI cache
 php artisan seed:demo                    # regenerate full demo dataset (truncates demo tables; --force skips confirm)
 php artisan restaurant:demo --force      # demo restaurant (admin PIN 1111, waiter 2222, cook 3333, cashier 4444; terminal in test mode); same KASSA_DEMO_ENABLED guard
 php artisan restaurant:demo-site         # rebuild static browser demo demo/ (launcher + apps + API emulator); then `node demo/tools/build-guide.cjs` for guide screenshots + PDF
+php artisan worker:site                  # copy the client from public/ to the Cloudflare version (worker/*/public)
 php artisan restaurant:sync [--retry]    # local server ↔ online server (scheduled daily at RESTAURANT_SYNC_TIME + hourly retry)
 php artisan restaurant:print-queue       # retry kitchen network printer jobs (scheduled every minute)
 php artisan kassa:demo --force           # «Касса и склад» two demo shops (PIN owner 1111, sellers 2222–4444, branch 5555); only with KASSA_DEMO_ENABLED=true and APP_ENV≠production, otherwise the command does not exist
 php artisan db:seed --class=DemoSeeder --force # explicit full demo dataset (never use on production)
+
+# Cloudflare Workers version (Node 22.13+, no Cloudflare account needed)
+cd worker && npm ci
+npm test                             # all Worker tests on local workerd + D1; test:kassa / test:restaurant for one app
+npm run dev:kassa                    # local demo, http://localhost:8787/kassa/
+npm run dev:restaurant               # local demo, http://localhost:8787/
 
 # Formatting
 vendor/bin/pint
@@ -171,6 +194,7 @@ After seeding, a default `PUSAT` warehouse is created and existing product stock
 - Modules: `docs/features/`
 - Architecture: `docs/architecture-overview.md`
 - Config: `docs/configuration.md`
+- Cloudflare Workers version: `worker/README.md`
 - Feature index: `docs/feature-index.md`
 - Manual QA checklist (QRIS, ESC/POS, offline sync): `docs/testing-manual.md`
 

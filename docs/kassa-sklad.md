@@ -8,6 +8,9 @@
 Планшетная вёрстка, установка на главный экран (PWA) и приложения-обёртки для Android и iPhone — в
 [`docs/kassa-mobile.md`](kassa-mobile.md).
 
+Здесь описана версия для обычного сервера. Та же касса без своего сервера, на Cloudflare Workers, лежит в папке
+[`worker/`](../worker/README.md). Какую выбрать — в [README](../README.md#какую-версию-ставить).
+
 ## Развёртывание на чистом сервере (Ubuntu 24.04)
 
 Эти шаги проверены на чистом клоне: `composer install --no-dev`, SQLite, nginx + PHP-FPM 8.3, `APP_ENV=production`.
@@ -23,7 +26,7 @@ curl -sS https://getcomposer.org/installer | php && sudo mv composer.phar /usr/l
 
 # 2. Код
 sudo git clone -b main \
-  https://github.com/asadbek8364-oss/point-of-sales.git /var/www/kassa
+  https://github.com/asadbek8364-oss/kassa-restaurant.git /var/www/kassa
 sudo chown -R $USER /var/www/kassa
 cd /var/www/kassa
 composer install --no-dev --optimize-autoloader
@@ -39,13 +42,17 @@ grep KASSA_SETUP_CODE .env          # запишите код — он пона�
 touch database/database.sqlite
 php artisan migrate --force
 php artisan route:cache && php artisan view:cache && php artisan event:cache
-sudo chown -R www-data:www-data storage bootstrap/cache database
+
+# 5. Права: веб-серверу — база, storage и кэш, вам — код (иначе не сработает git pull при обновлении)
+sudo chown -R www-data:www-data storage bootstrap/cache
+sudo chown www-data:www-data database/database.sqlite
+sudo chgrp www-data database && sudo chmod g+w database
 ```
 
 `php artisan config:cache` и `php artisan optimize` не используйте: настройки документации API
 основного приложения (`config/scramble.php`) не кэшируются. Деплой самого репозитория тоже их не кэширует.
 
-5. nginx — `/etc/nginx/sites-available/kassa` (замените домен):
+6. nginx — `/etc/nginx/sites-available/kassa` (замените домен):
 
 ```nginx
 server {
@@ -61,7 +68,7 @@ server {
     add_header Referrer-Policy same-origin always;
     add_header X-Frame-Options DENY always;
     add_header Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()" always;
-    add_header Strict-Transport-Security "max-age=31536000" always;   # действует после включения HTTPS (шаг 6)
+    add_header Strict-Transport-Security "max-age=31536000" always;   # действует после включения HTTPS (шаг 7)
 
     # Корень сайта открывает кассу; остальная часть POS-системы на этом сервере закрыта.
     location = / { return 302 /kassa/; }
@@ -90,12 +97,12 @@ sudo ln -s /etc/nginx/sites-available/kassa /etc/nginx/sites-enabled/kassa
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl reload nginx
 
-# 6. HTTPS (обязательно: без него не работают камера-сканер, установка на телефон и защищённые cookie)
+# 7. HTTPS (обязательно: без него не работают камера-сканер, установка на телефон и защищённые cookie)
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d kassa.example.uz
 ```
 
-7. Откройте `https://kassa.example.uz` — откроется мастер первого запуска. Введите:
+8. Откройте `https://kassa.example.uz` — откроется мастер первого запуска. Введите:
    - код установки из `.env`;
    - название магазина;
    - имя владельца;
@@ -114,13 +121,28 @@ sudo certbot --nginx -d kassa.example.uz
 ```bash
 cd /var/www/kassa
 git pull
-composer install --no-dev --optimize-autoloader
+composer install --no-dev --optimize-autoloader --no-scripts
 # база, storage и bootstrap/cache принадлежат www-data — artisan запускаем от его имени
+sudo -u www-data php artisan package:discover
 sudo -u www-data php artisan migrate --force
 sudo -u www-data php artisan route:cache
 sudo -u www-data php artisan view:cache
 sudo -u www-data php artisan event:cache
 ```
+
+**Если `git pull` пишет «Permission denied».** Прежняя версия этой инструкции отдавала веб-серверу всю папку `database`,
+и `git` не может записать туда новые файлы. Верните папку себе, а базу оставьте веб-серверу:
+
+```bash
+sudo chown -R $USER database
+sudo chgrp www-data database && sudo chmod g+w database
+sudo chown www-data:www-data database/database.sqlite*
+git status                       # файлы, которые остались обновлёнными наполовину
+git reset --hard origin/main     # код как в репозитории; .env и база не меняются
+```
+
+Последняя команда отменяет и ваши собственные правки в файлах программы, если они были. Дальше продолжайте обновление
+с `composer install`.
 
 ### Резервная копия
 

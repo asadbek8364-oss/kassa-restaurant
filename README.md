@@ -4,6 +4,38 @@
 
 **Демонстрационная версия:** https://asadbek8364-oss.github.io/kassa-demo/ — статичная сборка с тестовыми данными, открывается в браузере без установки и регистрации. Репозиторий демонстрации: https://github.com/asadbek8364-oss/kassa-demo
 
+## Какую версию ставить
+
+В репозитории две версии одной программы: для обычного сервера и для Cloudflare Workers. Какую ставить, решаете вы. Нужна только одна из них.
+
+| Ваш случай | Версия |
+|---|---|
+| Магазин, своего сервера нет | Cloudflare Workers |
+| Магазин, сервер уже есть | любая: «Касса и склад» в них одинаковая |
+| Ресторан должен работать и без интернета | обычный сервер на компьютере в заведении |
+| Ресторану нужен сетевой принтер на кухне, склад или возврат по чеку | обычный сервер |
+| Ресторан без своего сервера, интернет надёжный, печать из браузера подходит | Cloudflare Workers |
+| Нужна вся POS-система: закупки, CRM, WhatsApp, онлайн-оплата | обычный сервер |
+
+Чем они отличаются:
+
+| | Обычный сервер | Cloudflare Workers |
+|---|---|---|
+| Где код | корень репозитория (Laravel, PHP) | папка [`worker/`](worker/) (JavaScript) |
+| Где работает | VPS или компьютер в заведении с Linux | ваш аккаунт Cloudflare, своего сервера нет |
+| База данных | SQLite (один файл) или MySQL | Cloudflare D1 |
+| Что нужно для установки | PHP 8.3+, Composer, nginx, домен и сертификат HTTPS | аккаунт Cloudflare и Node.js 22.13+ на компьютере, с которого ставите; адрес с HTTPS даёт Cloudflare |
+| Если пропал интернет | Ресторан работает по локальной сети, когда сервер стоит в заведении. Магазин продаёт с телефона, чеки уходят на сервер потом | Ресторан не работает. Магазин продаёт с телефона, чеки уходят на сервер потом |
+| «Касса и склад» | есть | есть, возможности те же |
+| «Ресторан» | есть, в одной базе с кассой: со складом, приходом и возвратом по чеку | есть, отдельно от кассы: без склада и без возврата по чеку |
+| Печать заказов на кухне | сетевой принтер ESC/POS или печать из браузера | печать из браузера на экране кухни |
+| Банковский терминал | тестовый режим; драйвер настоящего терминала подключает разработчик | только тестовый режим, оплату картой кассир отмечает сам |
+| Остальная POS-система (`/dashboard`: закупки, CRM, WhatsApp, Midtrans, Xendit) | есть | нет |
+| Резервные копии | делаете сами: копия файла базы | Cloudflare хранит историю базы 7 дней, на платном тарифе 30 |
+| Сколько стоит | ваш сервер и домен | Workers Paid, от $5 в месяц за аккаунт. На бесплатном тарифе вход по PIN может не проходить ([почему](worker/README.md#тариф)) |
+
+Как поставить: [обычный сервер](#обычный-сервер) · [Cloudflare Workers](#cloudflare-workers).
+
 ## Скриншоты
 
 | Главная | Продажа | Товары |
@@ -45,15 +77,99 @@
 - **Печать на кухню** — сетевой ESC/POS-принтер (очередь с повторами при недоступности) или печать из браузера экрана кухни.
 - **Два режима сервера** — локальный сервер в ресторане работает весь день без интернета; раз в день он отправляет заказы, продажи и движения склада на онлайн-сервер и получает оттуда меню, цены, столики, сотрудников и настройки.
 
-**Два варианта развёртывания из одной ветки:** *чистая установка* — пустая база, первый запуск через мастер с кодом установки из `.env`, всё создаёт владелец (`APP_ENV=production`, `KASSA_DEMO_ENABLED=false`); *демонстрационная* — тот же код, данные только из `php artisan restaurant:demo --force` при `KASSA_DEMO_ENABLED=true` и `APP_ENV` не production (PIN: администратор 1111, официант 2222, повар 3333, кассир 4444). Подробно — [`docs/restaurant.md`](docs/restaurant.md), разделы 2.1 и 2.2.
+**Два варианта установки на обычный сервер:** *чистая установка* — пустая база, первый запуск через мастер с кодом установки из `.env`, всё создаёт владелец (`APP_ENV=production`, `KASSA_DEMO_ENABLED=false`); *демонстрационная* — тот же код, данные только из `php artisan restaurant:demo --force` при `KASSA_DEMO_ENABLED=true` и `APP_ENV` не production (PIN: администратор 1111, официант 2222, повар 3333, кассир 4444). Подробно — [`docs/restaurant.md`](docs/restaurant.md), разделы 2.1 и 2.2.
 
 **Демо-версия ресторана в браузере** — папка [`demo/`](demo/): лаунчер со всеми приложениями (официант, кассир, кухня, админка, режимы «официант + кухня» и «кассир + кухня» рядом, виртуальный принтер кухни), руководство пользователя внутри лаунчера и его PDF-версия [`demo/restaurant-guide.pdf`](demo/restaurant-guide.pdf). Работает в браузере без сервера и установки; как открыть и опубликовать на GitHub Pages — [`demo/README.md`](demo/README.md).
 
-Установка, синхронизация, принтер, терминал и ограничения: [`docs/restaurant.md`](docs/restaurant.md).
+Установка, синхронизация, принтер, терминал и ограничения: [`docs/restaurant.md`](docs/restaurant.md). Чем ресторан на Cloudflare Workers отличается от этого описания — [`worker/README.md`](worker/README.md#чего-нет-в-этой-версии).
 
-## Развёртывание
+## Установка и обновление
 
-Серверная часть — Laravel, база данных по умолчанию — SQLite. Пошаговая инструкция по установке и первой настройке: `docs/kassa-sklad.md`. При первом запуске выполняется мастер создания магазина: задаются название, владелец и его PIN-код; для запуска мастера требуется секретный код установки, который хранится только в настройках сервера.
+Обе версии после установки пусты: первый запуск открывает мастер, где задаются название, владелец и его PIN-код. Мастер спрашивает код установки, который знает только тот, кто ставил программу.
+
+### Обычный сервер
+
+Команды для Ubuntu 24.04. На сервере уже должны быть PHP 8.3+, Composer и nginx, их установка — в подробной инструкции.
+
+```bash
+sudo git clone https://github.com/asadbek8364-oss/kassa-restaurant.git /var/www/kassa
+sudo chown -R $USER /var/www/kassa
+cd /var/www/kassa
+composer install --no-dev --optimize-autoloader
+cp .env.example .env
+php artisan key:generate --force
+nano .env                      # APP_URL=https://ваш-домен и KASSA_SETUP_CODE=код для мастера
+touch database/database.sqlite
+php artisan migrate --force
+php artisan route:cache && php artisan view:cache && php artisan event:cache
+sudo chown -R www-data:www-data storage bootstrap/cache
+sudo chown www-data:www-data database/database.sqlite
+sudo chgrp www-data database && sudo chmod g+w database
+```
+
+Осталось настроить nginx и HTTPS: для магазина — [`docs/kassa-sklad.md`](docs/kassa-sklad.md), для ресторана — [`docs/restaurant.md`](docs/restaurant.md) (раздел 2.3, там же планировщик). Потом откройте `https://ваш-домен/kassa/` (магазин) или `https://ваш-домен/admin` (ресторан).
+
+С этими настройками nginx снаружи открыты только касса и ресторан. Если нужна вся POS-система (`/dashboard`), соберите её интерфейс командами `npm ci` и `npm run build` и откройте в nginx весь сайт; её первая настройка описана в [`docs/getting-started.md`](docs/getting-started.md) (на индонезийском).
+
+Обновление до новой версии:
+
+```bash
+cd /var/www/kassa
+git pull
+composer install --no-dev --optimize-autoloader --no-scripts
+sudo -u www-data php artisan package:discover
+sudo -u www-data php artisan migrate --force
+sudo -u www-data php artisan route:cache
+sudo -u www-data php artisan view:cache
+sudo -u www-data php artisan event:cache
+```
+
+Если `git pull` пишет «Permission denied», сервер ставили по прежней инструкции: [что сделать](docs/kassa-sklad.md#обновление).
+
+### Cloudflare Workers
+
+Команды выполняются на вашем компьютере (Windows, macOS или Linux), нужен Node.js 22.13+.
+
+```bash
+git clone https://github.com/asadbek8364-oss/kassa-restaurant.git
+cd kassa-restaurant/worker
+npm ci
+npx wrangler login
+```
+
+«Касса и склад»:
+
+```bash
+npx wrangler d1 create kassa-app
+npm run deploy:kassa
+npx wrangler secret put KASSA_SETUP_CODE -c kassa/wrangler.jsonc
+```
+
+«Ресторан»:
+
+```bash
+npx wrangler d1 create restaurant-app
+npm run deploy:restaurant
+npx wrangler secret put KASSA_SETUP_CODE -c restaurant/wrangler.jsonc
+```
+
+Первая команда создаёт базу, вторая — таблицы и саму программу, третья спрашивает код для мастера: придумайте его и запишите. Адрес программы печатает команда `deploy`, например `https://kassa-app.ваш-поддомен.workers.dev`. Магазин открывается по адресу `/kassa/`, ресторан — `/admin/`, `/waiter/`, `/cashier/`, `/kitchen/`.
+
+Обновление до новой версии:
+
+```bash
+git pull
+npm ci
+npm run deploy:kassa           # магазин
+npm run deploy:restaurant      # ресторан
+```
+
+Тариф, свой домен, резервные копии, перенос кассы с обычного сервера и проба на своём компьютере без аккаунта — в [`worker/README.md`](worker/README.md).
+
+### Обе версии вместе
+
+- Ресторан с сервером в заведении может хранить онлайн-копию данных на Cloudflare: [как подключить](worker/README.md#онлайн-копия-ресторана).
+- «Кассу и склад» можно перенести с обычного сервера на Cloudflare вместе с данными: [как перенести](worker/README.md#перенос-кассы-с-обычного-сервера). Обратного переноса нет, для ресторана готового переноса тоже нет.
 
 ## Лицензия
 

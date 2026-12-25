@@ -7,6 +7,9 @@ All notable application releases are listed here. Git tags using the same
 
 ### Added
 
+- **Cloudflare Workers version** of «Касса и склад» and «Ресторан» in `worker/` (JavaScript Workers + D1), for those who have no server of their own. The Laravel version stays, the user picks one. `README.md` explains the choice, the differences, and how to install, update and deploy each; details are in `worker/README.md`.
+- `npm run dev:kassa` and `npm run dev:restaurant` in `worker/` start a local demo without a Cloudflare account; `worker/kassa/scripts/migrate-to-d1.mjs` moves the shop data from the regular server to D1.
+- `php artisan worker:site` copies the client from `public/` to `worker/`, so both versions have one interface. CI runs the Worker tests in a separate job.
 - `manager` role and `manager@gmail.com` demo account (scoped to outlets MAL + TKB) to demonstrate multi-outlet RBAC without super-admin privileges.
 - `docs/demo-data.md` — single reference for the demo dataset, credentials, reset steps, and production-safety guidance. Linked from `README.md`, `docs/README.md`, and `docs/getting-started.md`.
 - Demo seeder now seeds the full settings surface: store NPWP/NIB, default tax rate, printer, WhatsApp, discount-approval thresholds, and loyalty earn/redeem + tier thresholds.
@@ -32,6 +35,7 @@ All notable application releases are listed here. Git tags using the same
 - **Receipts**: control characters in names and comments no longer reach the ESC/POS printer.
 - **Dependencies**: `composer audit` and `npm audit` are clean. In `whatsapp-service` five findings remain, all from `extract-zip` in the Puppeteer version pinned by `whatsapp-web.js`; it only unpacks Chrome during installation.
 - **Mobile apps**: only the exact address of the shop, port included, counts as its own page, and links can open only `http`, `https`, `tel` and `mailto`.
+- **Cloudflare Workers version**: the fixes above that apply there are ported to it, compared with the code of PR #3 and #4: sync cannot change the owner, a new PIN or role closes earlier logins, wrong PINs are counted per device, the sync token goes only to its own HTTPS address, 500 answers carry no exception text, requests are limited per minute.
 
 ### Fixed
 
@@ -42,9 +46,12 @@ All notable application releases are listed here. Git tags using the same
 - Sync: returns and records accepted in a later batch are no longer reported as failed.
 - Receipts: Қ, Ғ, Ҳ are printed as К, Г, Х instead of `?`.
 - WhatsApp service: a failed start of Chromium no longer stops the whole service; the reason is shown in the settings.
+- Install guides: the shop guide cloned another repository, and the folder rights in both guides made the next `git pull` fail.
+- Cloudflare Workers version, compared with the code of PR #3 and #4: documents of two shops with the same `uuid` no longer collide, cancelling the last dish cancels the order, lists of more than 100 records (journal, reports) no longer fail on the D1 parameter limit, two setup wizards at once create one shop, and `DEMO=1` switched on by mistake does not wipe a real restaurant.
 
 ### Upgrade notes
 
+- If `git pull` on the server says "Permission denied", see «Обновление» in `docs/kassa-sklad.md`.
 - Run `php artisan migrate`. After that `uuid` and `client_uuid` are unique within a shop; the migration cannot be rolled back once two shops share one.
 - Behind a proxy, tunnel or CDN set `TRUSTED_PROXIES`, otherwise all clients count as one address.
 - A printer or terminal outside `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` needs `RESTAURANT_DEVICE_NETWORKS`; a payment gateway on the same computer needs `127.0.0.1/32` there. A sync server in a private network needs `RESTAURANT_SYNC_ALLOW_PRIVATE=true`.

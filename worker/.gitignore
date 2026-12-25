@@ -2,3 +2,6 @@ node_modules/
 .wrangler/
 # секреты для локального запуска (wrangler dev)
 .dev.vars*
+# выгрузки и перенос данных: в них хеши PIN
+/*.sql
+/*.sqlite

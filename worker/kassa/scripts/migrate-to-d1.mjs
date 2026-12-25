@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Перенос данных кассы в D1 (схема — kassa/migrations). Команды выполняются из папки worker/.
 //
-//   node kassa/scripts/migrate-to-d1.mjs --from ../database/database.sqlite --out kassa-data.sql
-//   node kassa/scripts/migrate-to-d1.mjs --from backup-d1.sql --out kassa-data.sql   (выгрузка `wrangler d1 export`)
+//   node kassa/scripts/migrate-to-d1.mjs --from ../../kassa.sqlite --out ../../kassa-data.sql
+//   node kassa/scripts/migrate-to-d1.mjs --from ../../kassa-backup.sql --out ../../kassa-data.sql   (выгрузка `wrangler d1 export`)
+//
+// Файлы с данными держите вне репозитория: в них имена и хеши PIN. Перенос по шагам — в worker/README.md.
 //
 // Источник — база Laravel (SQLite-файл) или выгрузка прежней базы D1 в SQL. Переносятся магазины, сотрудники
 // (PIN — только хэши: bcrypt Laravel воркер принимает и при входе перехэширует), входы, товары и документы
@@ -12,9 +14,9 @@
 // Без флагов результат — INSERT-ы в пустую базу после `wrangler d1 migrations apply`.
 // С --replace-schema — перенос на месте одним файлом: старые таблицы кассы удаляются, создаётся схема
 // kassa/migrations (миграции отмечаются в d1_migrations), затем вставляются данные:
-//   npx wrangler d1 export DB --remote -c kassa/wrangler.jsonc --output kassa-backup.sql
-//   node kassa/scripts/migrate-to-d1.mjs --from kassa-backup.sql --out kassa-migrate.sql --replace-schema
-//   npx wrangler d1 execute DB --remote -c kassa/wrangler.jsonc --file kassa-migrate.sql
+//   npx wrangler d1 export DB --remote -c kassa/wrangler.jsonc --output ../../kassa-backup.sql
+//   node kassa/scripts/migrate-to-d1.mjs --from ../../kassa-backup.sql --out ../../kassa-migrate.sql --replace-schema
+//   npx wrangler d1 execute DB --remote -c kassa/wrangler.jsonc --file ../../kassa-migrate.sql
 
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

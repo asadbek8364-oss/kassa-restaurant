@@ -12,7 +12,11 @@
 | Кухня (KDS) | `/kitchen` | повар (и администратор) | настенный монитор на кухне — только просмотр |
 | Касса и склад | `/kassa/` | владелец, администратор, продавец | телефон, планшет |
 
-Варианты развёртывания из одной ветки — [чистая установка](#21-чистая-установка) (пусто, первый запуск через
+Здесь описана версия для обычного сервера. Ресторан без своего сервера, на Cloudflare Workers, лежит в папке
+[`worker/`](../worker/README.md): в нём нет склада, возврата по чеку и сетевого принтера, и ему нужен интернет. Какую
+версию выбрать — в [README](../README.md#какую-версию-ставить).
+
+Варианты развёртывания на обычный сервер — [чистая установка](#21-чистая-установка) (пусто, первый запуск через
 мастер) и [демонстрационная](#22-демонстрационная-установка) (данные только из `restaurant:demo`).
 
 Один магазин кассы (`kassa_stores`) — один ресторан. Все данные хранят `store_id`, рестораны изолированы
@@ -291,7 +295,10 @@ RESTAURANT_SYNC_TIME=03:40            # ежедневная синхрониз�
 touch database/database.sqlite
 php artisan migrate --force
 php artisan route:cache && php artisan view:cache
-sudo chown -R www-data:www-data storage bootstrap/cache database
+# права: веб-серверу — база, storage и кэш, вам — код
+sudo chown -R www-data:www-data storage bootstrap/cache
+sudo chown www-data:www-data database/database.sqlite
+sudo chgrp www-data database && sudo chmod g+w database
 ```
 
 nginx — `/etc/nginx/sites-available/restoran`:
@@ -390,6 +397,14 @@ KASSA_TIMEZONE=Asia/Tashkent
 `DEPLOY_MODE=local` (это режим «рабочий сервер ресторана») и не настраивайте синхронизацию. Печать тогда — из браузера
 (раздел 4.2), а `RESTAURANT_DEVICE_NETWORKS=` оставьте пустым: до принтера в ресторане облако не достанет, а открывать
 из админки доступ во внутреннюю сеть хостинга не нужно.
+
+Если нужна только запасная копия данных, без страниц и отчётов, онлайн-сервером может быть и воркер Cloudflare:
+[`worker/README.md`](../worker/README.md#онлайн-копия-ресторана).
+
+### 2.5. Обновление
+
+Так же, как у кассы: [команды и что делать при «Permission denied»](kassa-sklad.md#обновление). Папка здесь —
+`/var/www/restoran`.
 
 ---
 
