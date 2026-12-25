@@ -129,7 +129,7 @@ class KassaService
     public function syncOffline(Employee $by, array $data): array
     {
         $uuid = $data['client_uuid'];
-        if ($existing = Sale::withoutGlobalScopes()->where('client_uuid', $uuid)->first()) {
+        if ($existing = Sale::where('client_uuid', $uuid)->first()) {
             return [$existing, collect(), true];
         }
 
@@ -191,7 +191,7 @@ class KassaService
                 return [$sale, $products->values(), false];
             });
         } catch (UniqueConstraintViolationException $e) {
-            $existing = Sale::withoutGlobalScopes()->where('client_uuid', $uuid)->first();
+            $existing = Sale::where('client_uuid', $uuid)->first();
             if (! $existing) {
                 throw $e;
             }

@@ -28,7 +28,8 @@ use Illuminate\Support\Facades\DB;
  * Работает в контексте ресторана, которому выдан sync-токен.
  *
  * push — только добавление: заказы, продажи, возвраты, приходы и инвентаризации с известным uuid уже приняты
- * и не перезаписываются (повторная отправка — «дубль», не ошибка). Остатки товаров склада — снимок с локального
+ * и не перезаписываются (повторная отправка — «дубль», не ошибка). uuid уникальны внутри ресторана: у двух
+ * ресторанов, развёрнутых из одной копии базы, они совпадают, и записи одного не мешают другому. Остатки товаров склада — снимок с локального
  * сервера (склад ведётся там). Изменения справочников с локального сервера принимаются, только если запись
  * на онлайн-сервере не менялась с тех пор, как локальный сервер её получил (версия совпадает), иначе
  * побеждает онлайн-версия, и локальный сервер получит её при pull.
@@ -168,8 +169,8 @@ class SyncServer
         $deleted = (bool) ($r['deleted'] ?? false);
 
         if (! $row) {
-            if ($model::withoutGlobalScopes()->where('uuid', $uuid)->exists()) {
-                $conflict($uuid); // такой uuid есть у другого ресторана или у владельца
+            if ($model === Employee::class && Employee::where('uuid', $uuid)->exists()) {
+                $conflict($uuid); // это uuid владельца
 
                 return;
             }
@@ -210,9 +211,6 @@ class SyncServer
                 continue;
             }
             $row = Product::where('uuid', $p['uuid'])->first();
-            if (! $row && Product::withoutGlobalScopes()->where('uuid', $p['uuid'])->exists()) {
-                continue;
-            }
             $barcode = (string) ($p['barcode'] ?? '');
             if (Product::where('barcode', $barcode)->when($row, fn ($q) => $q->whereKeyNot($row->id))->exists()) {
                 $result['rejected'][] = ['type' => 'products', 'uuid' => $p['uuid'], 'message' => "Штрих-код {$barcode} уже занят другим товаром"];
@@ -245,8 +243,8 @@ class SyncServer
             'sales' => Sale::class, 'returns' => Refund::class, 'incomes' => Income::class,
             'audits' => Audit::class, 'orders' => Order::class,
         ][$type];
-        // запись с этим uuid уже принята — онлайн-сервер её не перезаписывает
-        if ($model::withoutGlobalScopes()->where('uuid', $d['uuid'])->exists()) {
+        // запись с этим uuid в этом ресторане уже есть — онлайн-сервер её не перезаписывает
+        if ($model::where('uuid', $d['uuid'])->exists()) {
             return 'duplicate';
         }
         $items = array_values(array_filter((array) ($d['items'] ?? []), 'is_array'));
@@ -277,13 +275,13 @@ class SyncServer
             'cost_total' => SyncFormat::int($d['cost_total'] ?? 0),
             'received' => isset($d['received']) ? SyncFormat::int($d['received']) : null,
             'change_amount' => SyncFormat::int($d['change_amount'] ?? 0),
-            'client_uuid' => SyncFormat::isUuid($d['client_uuid'] ?? null) && ! Sale::withoutGlobalScopes()->where('client_uuid', $d['client_uuid'])->exists() ? $d['client_uuid'] : null,
+            'client_uuid' => SyncFormat::isUuid($d['client_uuid'] ?? null) && ! Sale::where('client_uuid', $d['client_uuid'])->exists() ? $d['client_uuid'] : null,
             'client_total' => isset($d['client_total']) ? SyncFormat::int($d['client_total']) : null,
             'synced_at' => SyncFormat::parseTime($d['synced_at'] ?? null),
         ] + $times);
         foreach ($items as $i) {
             SaleItem::create([
-                'uuid' => SyncFormat::isUuid($i['uuid'] ?? null) && ! SaleItem::withoutGlobalScopes()->where('uuid', $i['uuid'])->exists() ? $i['uuid'] : null,
+                'uuid' => SyncFormat::isUuid($i['uuid'] ?? null) && ! SaleItem::where('uuid', $i['uuid'])->exists() ? $i['uuid'] : null,
                 'sale_id' => $sale->id,
                 'product_id' => $this->id(Product::class, $i['product_uuid'] ?? null),
                 'name' => SyncFormat::str($i['name'] ?? '', 80) ?? 'Позиция',

@@ -242,6 +242,33 @@ class KassaOfflineSyncTest extends TestCase
         $this->assertSame(0, Sale::count()); // в текущем магазине чека нет
     }
 
+    /** client_uuid уникален внутри магазина: совпадение с чужим чеком не ломает продажу и не держит очередь. */
+    public function test_same_client_uuid_in_another_store_is_a_different_sale(): void
+    {
+        $other = Store::create(['name' => 'Другой']);
+        $q = $this->makeProduct(['stock' => 5], $other);
+        $p = $this->makeProduct(['stock' => 10]);
+        [$queued, $online] = [(string) Str::uuid(), (string) Str::uuid()];
+        $this->loginAs($this->owner, '5728', $other);
+        foreach ([$queued, $online] as $uuid) {
+            $this->postJson('/api/kassa/sales', ['items' => [$this->line($q, 1)], 'payment' => 'card', 'client_uuid' => $uuid])->assertCreated();
+        }
+
+        $this->loginAs($this->seller, '2846');
+        $sale = $this->offline([$this->line($p, 1)], ['client_uuid' => $queued]);
+        $this->sync($sale, $this->offline([$this->line($p, 2)]))->assertOk()
+            ->assertJsonPath('results.0.status', 'created')
+            ->assertJsonPath('results.0.store_id', $this->store->id)
+            ->assertJsonPath('results.1.status', 'created');
+        $this->sync($sale)->assertOk()->assertJsonPath('results.0.status', 'replay');
+        $request = ['items' => [$this->line($p, 1)], 'payment' => 'card', 'client_uuid' => $online];
+        $this->postJson('/api/kassa/sales', $request)->assertCreated()->assertJsonPath('replay', false);
+        $this->postJson('/api/kassa/sales', $request)->assertOk()->assertJsonPath('replay', true);
+
+        $this->assertSame([3, 6], [Sale::count(), $p->fresh()->stock]);
+        $this->assertSame(3, Product::withoutGlobalScopes()->find($q->id)->stock);
+    }
+
     public function test_sync_requires_login(): void
     {
         $this->postJson('/api/kassa/sales/sync', ['sales' => [['client_uuid' => (string) Str::uuid()]]])->assertUnauthorized();

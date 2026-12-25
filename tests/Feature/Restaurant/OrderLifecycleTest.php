@@ -3,6 +3,7 @@
 namespace Tests\Feature\Restaurant;
 
 use App\Models\Kassa\Sale;
+use App\Models\Kassa\Store;
 use App\Models\Restaurant\KitchenTicket;
 use App\Models\Restaurant\Order;
 use App\Models\Restaurant\PrintJob;
@@ -135,6 +136,10 @@ class OrderLifecycleTest extends TestCase
         $this->openOrder($this->t1, [$this->line($this->tea)])
             ->assertStatus(409)->assertJsonPath('order_id', $first->json('order.id'));
         $this->assertSame(1, Order::count());
+
+        // тот же client_uuid в другом ресторане на этом сервере — другой заказ
+        KitchenTicket::query()->toBase()->update(['store_id' => Store::create(['name' => 'Другой ресторан'])->id]);
+        $this->openOrder($this->t2, [$this->line($this->plov)], ['client_uuid' => $uuid])->assertCreated()->assertJsonPath('replay', false);
     }
 
     public function test_cannot_pay_while_kitchen_is_cooking_and_cash_must_cover_total(): void

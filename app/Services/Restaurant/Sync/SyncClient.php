@@ -62,7 +62,7 @@ class SyncClient
             $transport = $this->transports->make(Settings::current());
             $this->ensureUuids();
 
-            $rejected = [];
+            $rejected = []; // «тип|uuid» => ответ сервера; принятое в следующей пачке отсюда уходит
             $limit = max(10, (int) config('restaurant.sync.batch', 200));
             for ($round = 0; $round < 1000; $round++) {
                 [$payload, $manifest, $more] = $this->buildPush($limit, $round === 0);
@@ -71,14 +71,19 @@ class SyncClient
                 }
                 $response = $transport->push($payload);
                 $accepted = $this->markDelivered($manifest, $response);
+                foreach ((array) ($response['rejected'] ?? []) as $r) {
+                    $rejected[($r['type'] ?? '').'|'.($r['uuid'] ?? '')] = $r;
+                }
                 foreach (self::DOC_TYPES as $type) {
                     $sent[$type] += count($response['accepted'][$type] ?? []);
+                    foreach ($response['accepted'][$type] ?? [] as $uuid) {
+                        unset($rejected[$type.'|'.$uuid]);
+                    }
                 }
                 $sent['products'] += (int) ($response['products'] ?? 0);
                 $sent['menu'] += count($response['master']['accepted'] ?? []);
                 $sent['conflicts'] += count($response['master']['conflicts'] ?? []);
-                $sent['rejected'] += count($response['rejected'] ?? []);
-                $rejected = array_merge($rejected, (array) ($response['rejected'] ?? []));
+                $sent['rejected'] = count($rejected);
                 if (! $more || $accepted === 0) {
                     break;
                 }
@@ -146,11 +151,11 @@ class SyncClient
         }
 
         $orders = Order::with('items')->whereIn('status', Order::FINAL)->whereNull('synced_at')->orderBy('id')->limit($limit)->get();
-        // продажи этих заказов — в том же пакете, чтобы онлайн-сервер связал заказ с продажей
-        $saleIds = $orders->pluck('sale_id')->filter()->all();
+        $returns = Refund::with('items')->whereNull('cloud_synced_at')->orderBy('id')->limit($limit)->get();
+        // продажи этих заказов и возвратов — в том же пакете: заказ связывается с продажей, а возврат без своего чека не принимается
+        $saleIds = $orders->pluck('sale_id')->merge($returns->pluck('sale_id'))->filter()->unique()->all();
         $sales = Sale::with('items')->whereNull('cloud_synced_at')->orderBy('id')->limit($limit)->get();
         $sales = $sales->concat(Sale::with('items')->whereNull('cloud_synced_at')->whereIn('id', $saleIds)->whereNotIn('id', $sales->pluck('id'))->get());
-        $returns = Refund::with('items')->whereNull('cloud_synced_at')->orderBy('id')->limit($limit)->get();
         $incomes = Income::with('items')->whereNull('cloud_synced_at')->orderBy('id')->limit($limit)->get();
         $audits = Audit::with('items')->whereNull('cloud_synced_at')->orderBy('id')->limit($limit)->get();
 
@@ -368,7 +373,7 @@ class SyncClient
         // владельцы — свои на каждом сервере: сотрудник с uuid здешнего владельца не применяется
         $m = ($soft ? $model::withTrashed() : $model::syncable())->where('uuid', $uuid)->first();
         $deleted = (bool) ($r['deleted'] ?? false);
-        if (! $m && ($deleted || $model::withoutGlobalScopes()->where('uuid', $uuid)->exists())) {
+        if (! $m && ($deleted || ($model === Employee::class && Employee::where('uuid', $uuid)->exists()))) {
             return 0;
         }
         if ($m && $m->synced_at === null && (int) $m->version === (int) ($r['version'] ?? 0)) {

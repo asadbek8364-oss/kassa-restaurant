@@ -6,7 +6,9 @@ use App\Models\Kassa\Audit;
 use App\Models\Kassa\Employee;
 use App\Models\Kassa\Income;
 use App\Models\Kassa\Product;
+use App\Models\Kassa\Refund;
 use App\Models\Kassa\Sale;
+use App\Models\Kassa\SaleItem;
 use App\Models\Kassa\Store;
 use App\Models\Kassa\Token;
 use App\Models\Restaurant\Category;
@@ -312,6 +314,130 @@ class SyncTest extends TestCase
             $this->assertSame(['Оптовый рынок', 1240000, $online->id], [$income->supplier, $income->total, $income->items[0]->product_id]);
             $this->assertSame([40, 37], [Audit::with('items')->sole()->items[0]->expected, Audit::with('items')->sole()->items[0]->actual]);
         });
+    }
+
+    /** Локальный сервер второго ресторана развёрнут из копии базы первого: все uuid совпадают. */
+    public function test_restaurants_with_the_same_uuids_keep_their_own_records(): void
+    {
+        $product = $this->product(stock: 20);
+        app(KassaService::class)->receive($this->admin, null, [['product_id' => $product->id, 'qty' => 5, 'cost' => 1000]]);
+        $this->paidOrder($this->t1, [$this->line($this->plov, 2)]);
+        $sale = $this->sell($product);
+        app(KassaService::class)->refund($this->cashier, $sale, [['sale_item_id' => $sale->items[0]->id, 'qty' => 1]], 'Брак');
+        $this->assertSame('ok', $this->sync()->status);
+
+        [$second, $token] = $this->online(function () {
+            $second = Store::create(['name' => 'Второй ресторан']);
+            $this->withToken(Token::issue(Employee::where('role', 'owner')->sole(), $second));
+
+            return [$second, $this->postJson('/api/restaurant/admin/sync/token')->assertCreated()->json('token')];
+        });
+        Settings::current()->update(['sync_token' => $token]);
+        foreach ([Sale::class, Refund::class, Income::class] as $model) {
+            $model::query()->toBase()->update(['cloud_synced_at' => null]);
+        }
+        Order::query()->toBase()->update(['synced_at' => null]);
+        foreach ([Category::class, Dish::class, Table::class, Employee::class] as $model) {
+            $model::query()->toBase()->update(['synced_at' => null, 'version' => 1]);
+        }
+        $this->plov->forceFill(['price' => 50000])->save();
+        $log = $this->sync();
+        $this->assertSame('ok', $log->status, (string) $log->error);
+
+        $counts = fn () => array_map(fn ($m) => $m::count(), [Sale::class, SaleItem::class, Refund::class, Income::class, Order::class, Product::class, Category::class, Dish::class, Table::class]);
+        $prices = [];
+        foreach ([$this->onlineStore, $second] as $store) {
+            $prices[] = $this->online(fn () => app(StoreContext::class)->run($store, function () use ($counts, $store) {
+                $this->assertSame([2, 2, 1, 1, 1, 1, 2, 3, 2], $counts(), $store->name);
+                $order = Order::with('items', 'sale')->sole();
+                $this->assertSame([$store->id, $store->id], [$order->store_id, $order->sale->store_id]);
+                $dish = Dish::where('uuid', $this->plov->uuid)->sole();
+                $this->assertSame($dish->id, $order->items[0]->dish_id); // ссылки — на записи своего ресторана
+                $this->assertSame(Employee::where('uuid', $this->waiter->uuid)->sole()->id, $order->waiter_id);
+
+                return $dish->price;
+            }));
+        }
+        $this->assertSame([45000, 50000], $prices); // правка второго ресторана первый не затронула
+    }
+
+    /** Возврат уходит в одной пачке со своим чеком, даже если чек дальше предела пачки. */
+    public function test_return_beyond_the_batch_limit_is_sent_with_its_sale(): void
+    {
+        config(['restaurant.sync.batch' => 10]);
+        $product = $this->product(stock: 20);
+        for ($i = 0; $i < 13; $i++) {
+            $sale = $this->sell($product);
+        }
+        app(KassaService::class)->refund($this->cashier, $sale, [['sale_item_id' => $sale->items[0]->id, 'qty' => 1]], 'Брак');
+
+        $log = $this->sync();
+        $this->assertSame(['ok', null], [$log->status, $log->error]);
+        $this->assertSame([13, 1, 0], [$log->sent['sales'], $log->sent['returns'], $log->sent['rejected']]);
+        $this->online(fn () => $this->assertSame([13, $sale->uuid], [Sale::count(), Refund::with('sale')->sole()->sale->uuid]));
+    }
+
+    /** Запись, которую онлайн-сервер отклонил, а в следующей пачке того же запуска принял, — не ошибка. */
+    public function test_record_accepted_in_a_later_batch_is_not_reported_as_rejected(): void
+    {
+        config(['restaurant.sync.batch' => 10]);
+        $product = $this->product(stock: 20);
+        $sales = array_map(fn () => $this->sell($product), range(1, 11));
+        $late = $sales[1]->uuid;
+        $never = $sales[2]->uuid;
+        $transport = new class($late, $never) implements SyncTransport
+        {
+            private int $round = 0;
+
+            public function __construct(private string $late, private string $never) {}
+
+            public function ping(): array
+            {
+                return [];
+            }
+
+            public function push(array $payload): array
+            {
+                $refused = $this->round++ === 0 ? [$this->late, $this->never] : [$this->never];
+                $uuids = array_column($payload['sales'], 'uuid');
+
+                return [
+                    'accepted' => ['sales' => array_values(array_diff($uuids, $refused))],
+                    'rejected' => array_map(fn ($u) => ['type' => 'sales', 'uuid' => $u, 'message' => 'Отказ'], array_values(array_intersect($refused, $uuids))),
+                ];
+            }
+
+            public function pull(): array
+            {
+                return ['format' => 2];
+            }
+        };
+        $this->app->instance(SyncTransportFactory::class, new class($transport) extends SyncTransportFactory
+        {
+            public function __construct(private SyncTransport $transport) {}
+
+            public function make(Settings $settings): SyncTransport
+            {
+                return $this->transport;
+            }
+        });
+
+        $log = $this->sync();
+        $this->assertSame([10, 1], [$log->sent['sales'], $log->sent['rejected']]);
+        $this->assertSame(['failed', 'Онлайн-сервер не принял 1 зап.: Отказ'], [$log->status, $log->error]);
+        $this->assertSame([$never], Sale::whereNull('cloud_synced_at')->pluck('uuid')->all());
+    }
+
+    private function product(int $stock): Product
+    {
+        $d12 = '478000000001';
+
+        return Product::create(['name' => 'Вода 0,5 л', 'category' => 'accessories', 'barcode' => $d12.Ean13::checkDigit($d12), 'buy_price' => 1000, 'sell_price' => 3000, 'stock' => $stock, 'min_stock' => 0]);
+    }
+
+    private function sell(Product $product): Sale
+    {
+        return app(KassaService::class)->sell($this->cashier, [['product_id' => $product->id, 'qty' => 1]], 'card', null, null)[0]->load('items');
     }
 
     public function test_failed_sync_is_logged_flagged_and_retried(): void
