@@ -51,7 +51,9 @@ jobs:
 
   deploy:
     name: Deploy to VPS
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # The script belongs to the VPS of the original project (dikasir.web.id). Other copies of the repository have
+    # no access to it: there the job is skipped, otherwise every push to main ends with an error.
+    if: github.repository == 'aryadwiputra/point-of-sales' && github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: ci
     steps:

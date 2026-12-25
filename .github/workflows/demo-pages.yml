@@ -1,8 +1,11 @@
-# Публикация статической демо-версии ресторана (папка demo/) на GitHub Pages.
-# Один раз: Settings → Pages → Source: GitHub Actions. Запуск вручную: Actions → «Демо ресторана на GitHub Pages» → Run workflow.
+# Публикация статической демо-версии ресторана (папка demo/) на GitHub Pages: сама, когда в main меняется demo/,
+# или вручную: Actions → «Демо ресторана на GitHub Pages» → Run workflow. Один раз: Settings → Pages → Source: GitHub Actions.
 name: Демо ресторана на GitHub Pages
 
 on:
+  push:
+    branches: [main]
+    paths: ['demo/**', '.github/workflows/demo-pages.yml']
   workflow_dispatch:
 
 permissions:

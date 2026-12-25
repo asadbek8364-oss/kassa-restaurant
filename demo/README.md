@@ -27,9 +27,9 @@ Firefox изолирует локальные файлы друг от друг�
 ## Публикация
 
 Папка самодостаточна: её можно выложить на любой статический хостинг как есть. Для GitHub Pages в репозитории есть
-workflow `.github/workflows/demo-pages.yml` (запускается вручную и только из основной ветки — после слияния):
-включите **Settings → Pages → Source: GitHub Actions**, затем **Actions → «Демо ресторана на GitHub Pages» →
-Run workflow**. Демо откроется по адресу `https://<владелец>.github.io/<репозиторий>/`.
+workflow `.github/workflows/demo-pages.yml`: один раз включите **Settings → Pages → Source: GitHub Actions**, дальше
+демо публикуется само после каждого изменения `demo/` в основной ветке. Запустить вручную: **Actions → «Демо ресторана
+на GitHub Pages» → Run workflow**. Демо откроется по адресу `https://<владелец>.github.io/<репозиторий>/`.
 
 ## Что внутри
 
