@@ -14,7 +14,7 @@
   const QUEUE_KEY = 'kassa-sklad:queue:v1'; // чеки, пробитые без связи
   const SNAP_KEY = 'kassa-sklad:snapshot:v1'; // копия каталога и входа для запуска без связи
   const DAY = 864e5;
-  const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  const ZXING_URL = 'vendor/zxing-0.21.3/index.min.js'; // @zxing/library из npm без изменений: сканер работает и без интернета
 
   const CATS = [
     { id: 'chargers', name: 'Зарядки', icon: 'bolt' },

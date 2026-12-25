@@ -19,7 +19,7 @@ Open-source POS system (200+ stars). Laravel 13 + Inertia 3.0 + React 19.
 ## Stack
 
 - **Backend**: Laravel 13 (composer.json requires PHP ^8.3; CI tests on PHP 8.4)
-- **Frontend**: Inertia.js 3.0 + React 19, Vite 5
+- **Frontend**: Inertia.js 3.0 + React 19, Vite 6
 - **CI**: `.github/workflows/deploy.yml` uses PHP 8.4 + Node 22 for build, Node 24.15 on deploy VPS
 - **Styling**: Tailwind CSS 3 (custom theme in `tailwind.config.js`)
 - **Auth/RBAC**: Spatie Laravel Permission + Laravel Breeze

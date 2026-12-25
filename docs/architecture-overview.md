@@ -5,7 +5,7 @@ Kembali ke indeks dokumentasi: `docs/README.md`
 ## Stack
 
 - **Backend:** Laravel 13 (PHP 8.3+)
-- **Frontend:** Inertia.js 3 + React 19, Vite 5
+- **Frontend:** Inertia.js 3 + React 19, Vite 6
 - **Styling:** Tailwind CSS 3 (custom theme in `tailwind.config.js`)
 - **Auth/RBAC:** Spatie Laravel Permission + Laravel Breeze
 - **DB:** MySQL (default); SQLite in-memory untuk testing

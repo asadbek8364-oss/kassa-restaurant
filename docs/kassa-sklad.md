@@ -345,4 +345,5 @@ php artisan test --filter=Kassa
 | `app/Http/Middleware/AuthenticateKassa.php`, `EnsureKassaOwner.php` | Вход по токену, права владельца |
 | `tests/Feature/Kassa/` | Тесты: API (`KassaApiTest`), магазины (`KassaMultiStoreTest`), прогнозы (`KassaForecastTest`), офлайн-чеки (`KassaOfflineSyncTest`) |
 | `public/kassa/` | Клиент: `index.html`, `styles.css`, `app.js`, офлайн-оболочка `sw.js`, манифест и иконки |
+| `public/kassa/vendor/zxing-0.21.3/` | Распознавание штрих-кодов: `umd/index.min.js` и `LICENSE` из npm-пакета `@zxing/library` 0.21.3 без изменений. Чтобы обновить, положите новую версию рядом, поменяйте путь в `app.js` и `sw.js` и увеличьте номер `CACHE` в `sw.js` |
 | `mobile/android`, `mobile/ios` | Приложения-обёртки (Kotlin WebView, Swift WKWebView), сборка — `docs/kassa-mobile.md` |

@@ -33,7 +33,7 @@ jobs:
         run: composer install --no-interaction --prefer-dist --no-progress
 
       - name: Install JS dependencies
-        run: PUPPETEER_SKIP_DOWNLOAD=true npm install --no-audit --no-fund
+        run: PUPPETEER_SKIP_DOWNLOAD=true npm ci --no-audit --no-fund
 
       - name: Build frontend
         run: npm run build

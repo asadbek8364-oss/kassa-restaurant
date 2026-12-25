@@ -22,7 +22,7 @@ class NetGuardTest extends TestCase
     use RefreshDatabase;
     use RestaurantHelpers;
 
-    private const REFUSED = ['127.0.0.1', '0.0.0.0', '169.254.169.254', '100.100.100.200', '8.8.8.8', '::1', 'fd00:ec2::254', '::ffff:127.0.0.1', '::ffff:192.168.1.50', 'localhost', '2130706433', 'net.invalid'];
+    private const REFUSED = ['127.0.0.1', '0.0.0.0', '169.254.169.254', '100.100.100.200', '8.8.8.8', '::1', 'fd00:ec2::254', '::ffff:127.0.0.1', '::ffff:8.8.8.8', 'localhost', '2130706433', 'net.invalid'];
 
     protected function setUp(): void
     {
@@ -32,7 +32,8 @@ class NetGuardTest extends TestCase
 
     public function test_devices_are_reached_only_in_the_restaurant_network(): void
     {
-        foreach (['192.168.1.50', '10.20.30.40', '172.16.0.9', '172.31.255.1'] as $ip) {
+        // последний адрес — тот же 192.168.1.50 в записи IPv6
+        foreach (['192.168.1.50', '10.20.30.40', '172.16.0.9', '172.31.255.1', '::ffff:192.168.1.50'] as $ip) {
             $this->assertSame($ip, NetGuard::deviceIp($ip));
         }
         foreach ([...self::REFUSED, '172.32.0.1', '11.0.0.1'] as $host) {
