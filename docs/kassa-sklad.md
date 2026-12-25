@@ -56,13 +56,22 @@ server {
     charset utf-8;
     client_max_body_size 2m;
 
+    # Страницы кассы nginx отдаёт сам, минуя Laravel, поэтому заголовки защиты ставятся здесь.
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy same-origin always;
+    add_header X-Frame-Options DENY always;
+    add_header Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;   # действует после включения HTTPS (шаг 6)
 
     # Корень сайта открывает кассу; остальная часть POS-системы на этом сервере закрыта.
     location = / { return 302 /kassa/; }
     location /kassa/ { try_files $uri $uri/ =404; }
-    location = /kassa/sw.js { add_header Cache-Control "no-cache" always; try_files $uri =404; }
+    # Свой add_header в location отменяет общие — нужные повторяем.
+    location = /kassa/sw.js {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+        try_files $uri =404;
+    }
 
     # API кассы обрабатывает Laravel.
     location /api/kassa/ { try_files $uri /index.php?$query_string; }

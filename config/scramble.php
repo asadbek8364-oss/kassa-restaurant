@@ -148,6 +148,12 @@ return [
         RestrictedDocsAccess::class,
     ],
 
+    /*
+     * Opens the documentation to people without a dashboard account (Gate `viewApiDocs` in AppServiceProvider).
+     * Empty — signed-in users only.
+     */
+    'docs_token' => env('SCRAMBLE_DOCS_TOKEN'),
+
     'extensions' => [],
 
     /*

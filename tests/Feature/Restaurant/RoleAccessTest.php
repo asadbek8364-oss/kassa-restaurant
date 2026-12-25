@@ -121,6 +121,11 @@ class RoleAccessTest extends TestCase
             $this->assertStringStartsWith('application/javascript', $sw->headers->get('Content-Type'));
             $this->assertStringContainsString('restoran-'.$app.'-', $sw->getContent());
         }
+        // на странице нет встроенных скриптов, поэтому чужой скрипт браузер не выполнит (CSP включена, не отчёт)
+        $page = $this->get('/waiter')->assertHeaderMissing('Content-Security-Policy-Report-Only');
+        $this->assertStringContainsString("script-src 'self';", $page->headers->get('Content-Security-Policy'));
+        $this->assertDoesNotMatchRegularExpression('~<script(?![^>]*\ssrc=)|\son\w+=~i', $page->getContent());
+
         // кухня — пассивный настенный дисплей: на весь экран, светлая тема, без кнопок
         $this->get('/kitchen/manifest.webmanifest')->assertJsonPath('display', 'fullscreen')->assertJsonPath('theme_color', '#ffffff');
         $kitchen = $this->get('/kitchen')->getContent();

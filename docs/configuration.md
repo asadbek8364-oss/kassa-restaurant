@@ -18,6 +18,9 @@ Kembali ke indeks dokumentasi: `docs/README.md`
 | `SANCTUM_STATEFUL_DOMAINS` | Domain yang diizinkan untuk autentikasi cookie Sanctum. **Wajib diisi domain produksi** (jangan biarkan `localhost` di produksi) |
 | `SANCTUM_TOKEN_EXPIRATION` | Masa berlaku token API dalam menit (default `1440` = 24 jam) |
 | `SESSION_SECURE_COOKIE` | Set `true` di produksi (HTTPS) agar cookie sesi hanya dikirim via HTTPS |
+| `API_RATE_LIMIT_PER_MINUTE` | Batas request REST API `/api/v1` per user per menit (default `120`) |
+| `SCRAMBLE_DOCS_TOKEN` | Membuka dokumentasi API `/docs/api` bagi yang tidak punya akun dashboard (`/docs/api?token=…`). Kosong = hanya user yang sudah login |
+| `INERTIA_SSR_ENABLED` | Server-side rendering Inertia (default `false`: project tidak membangun bundle SSR dan deploy tidak menjalankan server SSR) |
  | `WA_SERVICE_URL` | Alamat Node.js WhatsApp service (default: `http://localhost:3001`) |
  | `WA_SERVICE_TOKEN` | Token bersama untuk autentikasi request ke WhatsApp service (produksi wajib) |
 

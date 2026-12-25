@@ -38,8 +38,8 @@ Sertakan dalam laporan:
 | RBAC | Spatie Permission + step_up middleware for sensitive actions |
 | API tokens | Sanctum; expiring tokens (`SANCTUM_TOKEN_EXPIRATION`), per-module abilities |
 | Payment secrets | Encrypted at rest (Xendit/Midtrans keys) |
-| Webhook | Constant-time signature verification for Midtrans & Xendit |
-| Headers | `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`, `Permissions-Policy`. HSTS dikirim hanya di production via HTTPS. CSP dikirim sebagai `Content-Security-Policy-Report-Only` (belum enforce) |
+| Webhook | Constant-time signature verification for Midtrans & Xendit; "paid" is accepted only when the amount covers the bill |
+| Headers | `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`, `Permissions-Policy`. HSTS dikirim hanya di production via HTTPS. CSP di-enforce untuk aplikasi restoran (`/admin`, `/waiter`, `/cashier`, `/kitchen`); halaman lain memakai `Content-Security-Policy-Report-Only` (belum enforce) |
 | WhatsApp service | Internal `X-Service-Token` header, binds `127.0.0.1` by default |
 | User data | Input validation on all requests |
 
@@ -49,9 +49,12 @@ Sertakan dalam laporan:
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: strict-origin-when-cross-origin`
 - `X-Frame-Options: DENY`
-- `Permissions-Policy` (camera, microphone, geolocation, payment, usb, accelerometer, gyroscope dinonaktifkan)
+- `Permissions-Policy` — camera (scanner barcode) dan usb (printer struk WebUSB) hanya untuk halaman sendiri; microphone, geolocation, payment, accelerometer, gyroscope dinonaktifkan
 - `Strict-Transport-Security` — **hanya** saat production + request HTTPS
-- `Content-Security-Policy-Report-Only` — **report-only**, belum di-enforce; tujuannya mengumpulkan violation report sebelum enforcement
+- `Content-Security-Policy` — di-enforce untuk aplikasi restoran, yang hanya memuat script dari file sendiri
+- `Content-Security-Policy-Report-Only` — halaman lain: **report-only**, belum di-enforce; tujuannya mengumpulkan violation report sebelum enforcement
+
+File statis `/kassa/` dilayani langsung oleh nginx tanpa Laravel, jadi header-nya dipasang di konfigurasi nginx (`docs/kassa-sklad.md`).
 
 ### API Abilities
 

@@ -39,9 +39,10 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
         // Ресторан: страницы приложений /admin, /waiter, /kitchen с манифестами PWA и service worker.
-        // Без группы web — страницам не нужны сессия и cookie, вход по токену.
+        // Без группы web — страницам не нужны сессия и cookie, вход по токену. Токен хранится в браузере, а скрипты
+        // только из своих файлов, поэтому политика содержимого (CSP) здесь включена, а не в режиме отчёта.
         then: function () {
-            Route::middleware(SecureHeaders::class)->group(__DIR__.'/../routes/restaurant.php');
+            Route::middleware(SecureHeaders::class.':strict')->group(__DIR__.'/../routes/restaurant.php');
         },
     )
     ->withMiddleware(function (Middleware $middleware) {

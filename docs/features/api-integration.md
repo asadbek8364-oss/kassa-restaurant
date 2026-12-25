@@ -19,4 +19,6 @@ API v1 menyediakan akses token-based untuk aplikasi mobile, perangkat kasir, dan
 ## Dokumentasi API
 
 Pada instalasi aktif, dokumentasi Scramble tersedia di `/docs/api` dan OpenAPI JSON di `/docs/api.json`.
-Akses dokumentasi produksi dapat dilindungi dengan `SCRAMBLE_DOCS_TOKEN`.
+Dokumentasi hanya terbuka untuk user yang sudah login ke dashboard. Untuk membukanya bagi pihak lain, isi
+`SCRAMBLE_DOCS_TOKEN` lalu berikan alamat `/docs/api?token=…` (untuk `/docs/api.json` juga bisa memakai header
+`Authorization: Bearer …`). Dengan `APP_ENV=local` dokumentasi selalu terbuka.

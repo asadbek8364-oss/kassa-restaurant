@@ -20,7 +20,7 @@ class WhatsAppService
      */
     private function serviceToken(): ?string
     {
-        $token = config('services.whatsapp.service_token') ?: env('WA_SERVICE_TOKEN');
+        $token = config('services.whatsapp.service_token');
 
         return filled($token) ? (string) $token : null;
     }

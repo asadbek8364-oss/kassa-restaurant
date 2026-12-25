@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Models\User;
 use App\Services\Restaurant\Printing\PrinterTransport;
 use App\Services\Restaurant\Printing\PrintQueue;
 use App\Services\Restaurant\Printing\TcpPrinterTransport;
@@ -40,7 +41,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         RateLimiter::for('api', function (Request $request) {
-            return Limit::perMinute(env('API_RATE_LIMIT_PER_MINUTE', 120))
+            return Limit::perMinute(config('security.api.rate_limit_per_minute'))
                 ->by($request->user()?->id ?: $request->ip());
         });
 
@@ -54,9 +55,14 @@ class AppServiceProvider extends ServiceProvider
         // не проверен, и со случайным токеном в каждом запросе у счётчика по токену не было бы предела.
         RateLimiter::for('restaurant-sync', fn (Request $request) => Limit::perMinute(120)->by('restaurant-sync|'.$request->ip()));
 
-        // API documentation (Scramble) is public — open source project, docs should be viewable
-        // by anyone. Protect via SCRAMBLE_DOCS_TOKEN env if desired (RestrictedDocsAccess).
-        Gate::define('viewApiDocs', fn () => true);
+        // API documentation (Scramble, /docs/api): signed-in dashboard users, or anyone holding SCRAMBLE_DOCS_TOKEN
+        // (?token=… or Authorization: Bearer …). With APP_ENV=local it is always open (RestrictedDocsAccess).
+        Gate::define('viewApiDocs', function (?User $user = null) {
+            $expected = (string) config('scramble.docs_token');
+            $given = request()->bearerToken() ?? request()->query('token');
+
+            return $user !== null || ($expected !== '' && is_string($given) && hash_equals($expected, $given));
+        });
 
         $issues = ProductionSecurityBaseline::issues();
 

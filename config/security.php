@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'api' => [
+        // Requests per minute per user (or IP address for guests) on routes with throttle:api.
+        'rate_limit_per_minute' => (int) env('API_RATE_LIMIT_PER_MINUTE', 120),
+    ],
     'auth' => [
         'public_registration' => env('AUTH_PUBLIC_REGISTRATION', false),
         'register_throttle' => env('AUTH_REGISTER_THROTTLE', '3,10'),

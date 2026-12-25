@@ -307,13 +307,19 @@ server {
     client_max_body_size 4m;
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy same-origin always;
+    add_header X-Frame-Options DENY always;
+    add_header Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()" always;
 
     location = / { return 302 /waiter; }
 
     # статика приложений ресторана и кассы
     location /restaurant/ { try_files $uri =404; }
     location /kassa/ { try_files $uri $uri/ =404; }
-    location = /kassa/sw.js { add_header Cache-Control "no-cache" always; try_files $uri =404; }
+    location = /kassa/sw.js {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;   # свой add_header отменяет общие
+        try_files $uri =404;
+    }
 
     # страницы, манифесты и service worker приложений, API — Laravel
     location ~ ^/(admin|waiter|cashier|kitchen)(/|$) { try_files $uri /index.php?$query_string; }

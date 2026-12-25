@@ -23,7 +23,7 @@ Open-source POS system (200+ stars). Laravel 13 + Inertia 3.0 + React 19.
 - **CI**: `.github/workflows/deploy.yml` uses PHP 8.4 + Node 22 for build, Node 24.15 on deploy VPS
 - **Styling**: Tailwind CSS 3 (custom theme in `tailwind.config.js`)
 - **Auth/RBAC**: Spatie Laravel Permission + Laravel Breeze
-- **REST API**: Sanctum token-based at `/api/v1`; Scramble docs at `/docs/api`, spec at `/docs/api.json`; protect with `SCRAMBLE_DOCS_TOKEN`
+- **REST API**: Sanctum token-based at `/api/v1`; Scramble docs at `/docs/api`, spec at `/docs/api.json` — signed-in users only, others need `SCRAMBLE_DOCS_TOKEN` (`?token=`)
 - **DB**: SQLite file `database/database.sqlite` (default; WAL, busy timeout, IMMEDIATE transactions in `config/database.php`); MySQL optional; SQLite in-memory for tests
 - **i18n**: react-i18next; locales in `resources/js/i18n/locales`; `SetLocale` middleware on web group
 - **Payment gateways**: Midtrans, Xendit (webhooks in `routes/api.php`)
