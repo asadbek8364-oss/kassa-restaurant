@@ -21,10 +21,12 @@
 ```bash
 npm ci
 npx wrangler login
-npx wrangler d1 time-travel info DB -c ablazov/kassa.jsonc            # запишите bookmark, чтобы можно было вернуться
+npx wrangler d1 time-travel info DB -c ablazov/kassa.jsonc
 npx wrangler d1 migrations apply DB --remote -c ablazov/kassa.jsonc
 npx wrangler deploy -c ablazov/kassa.jsonc
 ```
+
+Третья команда печатает метку базы (bookmark). Запишите её: по ней можно вернуть данные, какими они были до выкладки.
 
 Порядок: `kassa-demo`, `kassa`, `restaurant-online`, `restaurant`. Миграции всегда раньше кода: без новых таблиц он не работает. Данные миграции не удаляют. На копиях прежних баз с тестовыми данными это проверено, на живых базах — нет.
 

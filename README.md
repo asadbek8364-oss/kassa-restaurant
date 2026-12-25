@@ -160,9 +160,11 @@ npx wrangler secret put KASSA_SETUP_CODE -c restaurant/wrangler.jsonc
 ```bash
 git pull
 npm ci
-npm run deploy:kassa           # магазин
-npm run deploy:restaurant      # ресторан
+npm run deploy:kassa
+npm run deploy:restaurant
 ```
+
+Из двух последних команд нужна та, что для вашей программы: первая обновляет магазин, вторая — ресторан.
 
 Тариф, свой домен, резервные копии, перенос кассы с обычного сервера и проба на своём компьютере без аккаунта — в [`worker/README.md`](worker/README.md).
 
