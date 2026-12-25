@@ -17,6 +17,7 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -70,7 +71,8 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions) {
         $exceptions->render(function (Throwable $exception, Request $request) {
-            if ($exception instanceof ValidationException) {
+            // HttpResponseException already carries a ready response; Laravel returns it as is.
+            if ($exception instanceof ValidationException || $exception instanceof HttpResponseException) {
                 return null;
             }
 
@@ -99,10 +101,15 @@ return Application::configure(basePath: dirname(__DIR__))
                 default => Response::HTTP_INTERNAL_SERVER_ERROR,
             };
 
-            if ($request->expectsJson()) {
-                $message = $exception instanceof UnauthorizedException
-                    ? __('Anda tidak memiliki izin untuk mengakses halaman tersebut.')
-                    : ($exception->getMessage() ?: Response::$statusTexts[$status] ?? 'Server Error');
+            if ($request->expectsJson() || $request->is('api/*')) {
+                $message = match (true) {
+                    $exception instanceof UnauthorizedException => __('Anda tidak memiliki izin untuk mengakses halaman tersebut.'),
+                    // An unexpected failure: its text may hold SQL, file paths or data. It is in the log.
+                    ! $exception instanceof HttpExceptionInterface && ! config('app.debug') => $request->is('api/kassa/*', 'api/restaurant/*')
+                        ? 'Ошибка сервера. Попробуйте ещё раз.'
+                        : 'Server Error',
+                    default => $exception->getMessage() ?: Response::$statusTexts[$status] ?? 'Server Error',
+                };
 
                 return response()->json([
                     'message' => $message,

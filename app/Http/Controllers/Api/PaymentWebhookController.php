@@ -7,8 +7,11 @@ use App\Models\PaymentSetting;
 use App\Models\Transaction;
 use App\Models\TransactionTender;
 use App\Services\TransactionTenderService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class PaymentWebhookController extends Controller
 {
@@ -16,25 +19,38 @@ class PaymentWebhookController extends Controller
      * Handle Midtrans notification webhook
      * URL: POST /api/webhooks/midtrans
      */
-    public function midtrans(Request $request)
+    public function midtrans(Request $request): JsonResponse
     {
-        try {
-            $orderId = $request->input('order_id');
-            $transaction = Transaction::where('invoice', $this->baseInvoice($orderId))->with('warehouse.outlet')->first();
-            $paymentSetting = PaymentSetting::forOutlet($transaction?->warehouse?->outlet);
+        $orderId = $this->text($request, 'order_id');
+        if ($orderId === null) {
+            return $this->error('Invalid payload', 422);
+        }
 
-            if (! $paymentSetting || ! $paymentSetting->midtrans_enabled) {
-                return response()->json(['status' => 'error', 'message' => 'Midtrans not configured'], 400);
+        try {
+            $paymentSetting = $this->paymentSetting($orderId);
+
+            if (! $paymentSetting?->midtrans_enabled) {
+                return $this->error('Midtrans not configured', 400);
             }
 
-            // Get notification data
-            $statusCode = $request->input('status_code');
-            $grossAmount = $request->input('gross_amount');
+            // Without a key the signature is a hash of public values: anyone could mark any invoice as paid.
             $serverKey = $paymentSetting->resolvedSecret('midtrans_server_key');
 
+            if (blank($serverKey)) {
+                Log::warning('Midtrans Webhook: Server key is not configured.', [
+                    'provider' => 'midtrans',
+                    'order_id' => $orderId,
+                    'verification_result' => 'misconfigured',
+                    'error_category' => 'missing_server_key',
+                ]);
+
+                return $this->error('Midtrans server key is not configured', 400);
+            }
+
             // Verify signature
+            $grossAmount = $this->text($request, 'gross_amount');
             $signatureKey = $request->input('signature_key');
-            $expectedSignature = hash('sha512', $orderId.$statusCode.$grossAmount.$serverKey);
+            $expectedSignature = hash('sha512', $orderId.$this->text($request, 'status_code').$grossAmount.$serverKey);
 
             if (! is_string($signatureKey) || ! hash_equals($expectedSignature, $signatureKey)) {
                 Log::warning('Midtrans Webhook: Invalid signature', [
@@ -44,83 +60,24 @@ class PaymentWebhookController extends Controller
                     'error_category' => 'invalid_signature',
                 ]);
 
-                return response()->json(['status' => 'error', 'message' => 'Invalid signature'], 403);
+                return $this->error('Invalid signature', 403);
             }
 
-            // Split gateway tenders use invoice-method as the provider order id.
-            $invoice = $this->baseInvoice($orderId);
-            $transaction ??= Transaction::where('invoice', $invoice)->with('warehouse.outlet')->first();
-
-            if (! $transaction) {
-                Log::warning('Midtrans Webhook: Transaction not found', [
-                    'provider' => 'midtrans',
-                    'order_id' => $orderId,
-                    'verification_result' => 'valid',
-                    'error_category' => 'transaction_not_found',
-                ]);
-
-                return response()->json(['status' => 'error', 'message' => 'Transaction not found'], 404);
+            $status = $this->text($request, 'transaction_status');
+            if ($status === null) {
+                return $this->error('Invalid payload', 422);
             }
 
-            // Idempotency guard: ignore late/duplicate webhooks for terminal transactions
-            if (in_array($transaction->payment_status, ['paid', 'failed'])) {
-                Log::info('Midtrans Webhook: Transaction already terminal, ignoring', [
-                    'provider' => 'midtrans',
-                    'order_id' => $orderId,
-                    'payment_status' => $transaction->payment_status,
-                ]);
-
-                return response()->json(['status' => 'success']);
-            }
-
-            // Map Midtrans status to our status
-            $transactionStatus = $request->input('transaction_status');
-            $fraudStatus = $request->input('fraud_status');
-
-            $newStatus = $this->mapMidtransStatus($transactionStatus, $fraudStatus);
-
-            // Split payments: tender-level update when order_id targets one (invoice-{method})
-            $tender = TransactionTender::where('transaction_id', $transaction->id)
-                ->whereIn('method', [TransactionTender::METHOD_MIDTRANS, TransactionTender::METHOD_QRIS])
-                ->get()
-                ->first(fn (TransactionTender $t) => $orderId === $t->order_reference);
-
-            if ($tender) {
-                $tender->update([
-                    'payment_status' => $newStatus,
-                    'payment_reference' => $request->input('transaction_id') ?: $tender->payment_reference,
-                    'paid_at' => $newStatus === 'paid' ? now() : $tender->paid_at,
-                ]);
-                $transaction->update(['payment_status' => app(TransactionTenderService::class)->aggregateStatus(
-                    $transaction->tenders()->get()->map(fn (TransactionTender $t) => ['method' => $t->method, 'payment_status' => $t->payment_status])->all()
-                )]);
-            } else {
-                $transaction->update([
-                    'payment_status' => $newStatus,
-                    'payment_reference' => $request->input('transaction_id') ?: $transaction->payment_reference,
-                ]);
-            }
-
-            Log::info('Midtrans Webhook: Transaction updated', [
-                'provider' => 'midtrans',
-                'order_id' => $orderId,
-                'payment_reference' => $request->input('transaction_id'),
-                'normalized_status' => $newStatus,
-                'verification_result' => 'valid',
-            ]);
-
-            return response()->json(['status' => 'success']);
-
-        } catch (\Exception $e) {
-            Log::error('Midtrans Webhook Error', [
-                'provider' => 'midtrans',
-                'order_id' => $request->input('order_id'),
-                'verification_result' => 'unknown',
-                'error_category' => 'exception',
-                'message' => $e->getMessage(),
-            ]);
-
-            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+            return $this->applyStatus(
+                ['provider' => 'midtrans', 'order_id' => $orderId],
+                [TransactionTender::METHOD_MIDTRANS, TransactionTender::METHOD_QRIS],
+                $orderId,
+                $this->mapMidtransStatus($status, $this->text($request, 'fraud_status')),
+                $grossAmount,
+                $this->text($request, 'transaction_id'),
+            );
+        } catch (Throwable $e) {
+            return $this->failed(['provider' => 'midtrans', 'order_id' => $orderId], $e);
         }
     }
 
@@ -128,15 +85,18 @@ class PaymentWebhookController extends Controller
      * Handle Xendit notification webhook
      * URL: POST /api/webhooks/xendit
      */
-    public function xendit(Request $request)
+    public function xendit(Request $request): JsonResponse
     {
-        try {
-            $externalId = $request->input('external_id');
-            $transaction = Transaction::where('invoice', $this->baseInvoice($externalId))->with('warehouse.outlet')->first();
-            $paymentSetting = PaymentSetting::forOutlet($transaction?->warehouse?->outlet);
+        $externalId = $this->text($request, 'external_id');
+        if ($externalId === null) {
+            return $this->error('Invalid payload', 422);
+        }
 
-            if (! $paymentSetting || ! $paymentSetting->xendit_enabled) {
-                return response()->json(['status' => 'error', 'message' => 'Xendit not configured'], 400);
+        try {
+            $paymentSetting = $this->paymentSetting($externalId);
+
+            if (! $paymentSetting?->xendit_enabled) {
+                return $this->error('Xendit not configured', 400);
             }
 
             $callbackToken = $request->header('X-CALLBACK-TOKEN');
@@ -145,71 +105,100 @@ class PaymentWebhookController extends Controller
             if (blank($expectedToken)) {
                 Log::warning('Xendit Webhook: Callback token is not configured.', [
                     'provider' => 'xendit',
-                    'external_id' => $request->input('external_id'),
+                    'external_id' => $externalId,
                     'verification_result' => 'misconfigured',
                     'error_category' => 'missing_callback_token',
                 ]);
 
-                return response()->json(['status' => 'error', 'message' => 'Xendit callback token is not configured'], 400);
+                return $this->error('Xendit callback token is not configured', 400);
             }
 
             if (! is_string($callbackToken) || ! hash_equals($expectedToken, $callbackToken)) {
                 Log::warning('Xendit Webhook: Invalid callback token', [
                     'provider' => 'xendit',
-                    'external_id' => $request->input('external_id'),
+                    'external_id' => $externalId,
                     'verification_result' => 'invalid',
                     'error_category' => 'invalid_callback_token',
                 ]);
 
-                return response()->json(['status' => 'error', 'message' => 'Invalid callback token'], 403);
+                return $this->error('Invalid callback token', 403);
             }
 
-            $status = $request->input('status');
-            $paymentId = $request->input('id');
+            $status = $this->text($request, 'status');
+            $paymentId = $this->text($request, 'id');
 
-            if (blank($externalId) || blank($status) || blank($paymentId)) {
-                return response()->json(['status' => 'error', 'message' => 'Invalid payload'], 422);
+            if ($status === null || $paymentId === null) {
+                return $this->error('Invalid payload', 422);
             }
 
-            // Split gateway tenders use invoice-method as the provider external id.
-            $invoice = $this->baseInvoice($externalId);
-            $transaction ??= Transaction::where('invoice', $invoice)->with('warehouse.outlet')->first();
+            return $this->applyStatus(
+                ['provider' => 'xendit', 'external_id' => $externalId],
+                [TransactionTender::METHOD_XENDIT, TransactionTender::METHOD_QRIS],
+                $externalId,
+                $this->mapXenditStatus($status),
+                $this->text($request, 'paid_amount') ?? $this->text($request, 'amount'),
+                $paymentId,
+            );
+        } catch (Throwable $e) {
+            return $this->failed(['provider' => 'xendit', 'external_id' => $externalId], $e);
+        }
+    }
+
+    /**
+     * Apply a verified notification. The transaction row is locked and re-read, so a webhook cannot overwrite
+     * the result of a parallel one or of transactions:expire.
+     *
+     * @param  array<string, string>  $context  log context, starts with the provider name
+     * @param  list<string>  $methods  tender methods this provider can pay
+     */
+    private function applyStatus(array $context, array $methods, string $orderId, string $newStatus, ?string $amount, ?string $reference): JsonResponse
+    {
+        return DB::transaction(function () use ($context, $methods, $orderId, $newStatus, $amount, $reference) {
+            // Split gateway tenders use invoice-method as the provider order id.
+            $transaction = Transaction::where('invoice', $this->baseInvoice($orderId))->lockForUpdate()->first();
 
             if (! $transaction) {
-                Log::warning('Xendit Webhook: Transaction not found', [
-                    'provider' => 'xendit',
-                    'external_id' => $externalId,
+                Log::warning(ucfirst($context['provider']).' Webhook: Transaction not found', $context + [
                     'verification_result' => 'valid',
                     'error_category' => 'transaction_not_found',
                 ]);
 
-                return response()->json(['status' => 'error', 'message' => 'Transaction not found'], 404);
+                return $this->error('Transaction not found', 404);
             }
 
             // Idempotency guard: ignore late/duplicate webhooks for terminal transactions
-            if (in_array($transaction->payment_status, ['paid', 'failed'])) {
-                Log::info('Xendit Webhook: Transaction already terminal, ignoring', [
-                    'provider' => 'xendit',
-                    'external_id' => $externalId,
+            if (in_array($transaction->payment_status, ['paid', 'failed'], true)) {
+                Log::info(ucfirst($context['provider']).' Webhook: Transaction already terminal, ignoring', $context + [
                     'payment_status' => $transaction->payment_status,
                 ]);
 
                 return response()->json(['status' => 'success']);
             }
 
-            // Map Xendit status to our status
-            $newStatus = $this->mapXenditStatus($status);
-
-            // Split payments: tender-level update when external_id targets one (invoice-{method})
+            // Split payments: tender-level update when the order id targets one (invoice-{method})
             $tender = TransactionTender::where('transaction_id', $transaction->id)
-                ->whereIn('method', [TransactionTender::METHOD_XENDIT, TransactionTender::METHOD_QRIS])
+                ->whereIn('method', $methods)
                 ->get()
-                ->first(fn (TransactionTender $t) => $externalId === $t->order_reference);
+                ->first(fn (TransactionTender $t) => $orderId === $t->order_reference);
+
+            // "Paid" counts only when the money covers what this order id was issued for.
+            $expected = $tender ? $tender->amount : $transaction->grand_total;
+            if ($newStatus === 'paid' && (! is_numeric($amount) || (float) $amount < $expected)) {
+                Log::warning(ucfirst($context['provider']).' Webhook: Amount does not cover the bill', $context + [
+                    'payment_reference' => $reference,
+                    'amount' => $amount,
+                    'expected_amount' => $expected,
+                    'verification_result' => 'valid',
+                    'error_category' => 'amount_mismatch',
+                ]);
+
+                return $this->error('Amount mismatch', 422);
+            }
 
             if ($tender) {
                 $tender->update([
                     'payment_status' => $newStatus,
-                    'payment_reference' => $paymentId ?: $tender->payment_reference,
+                    'payment_reference' => $reference ?: $tender->payment_reference,
                     'paid_at' => $newStatus === 'paid' ? now() : $tender->paid_at,
                 ]);
                 $transaction->update(['payment_status' => app(TransactionTenderService::class)->aggregateStatus(
@@ -218,31 +207,51 @@ class PaymentWebhookController extends Controller
             } else {
                 $transaction->update([
                     'payment_status' => $newStatus,
-                    'payment_reference' => $paymentId ?: $transaction->payment_reference,
+                    'payment_reference' => $reference ?: $transaction->payment_reference,
                 ]);
             }
 
-            Log::info('Xendit Webhook: Transaction updated', [
-                'provider' => 'xendit',
-                'external_id' => $externalId,
-                'payment_reference' => $paymentId,
+            Log::info(ucfirst($context['provider']).' Webhook: Transaction updated', $context + [
+                'payment_reference' => $reference,
                 'normalized_status' => $newStatus,
                 'verification_result' => 'valid',
             ]);
 
             return response()->json(['status' => 'success']);
+        });
+    }
 
-        } catch (\Exception $e) {
-            Log::error('Xendit Webhook Error', [
-                'provider' => 'xendit',
-                'external_id' => $request->input('external_id'),
-                'verification_result' => 'unknown',
-                'error_category' => 'exception',
-                'message' => $e->getMessage(),
-            ]);
+    /** Payment settings of the outlet that issued the invoice. */
+    private function paymentSetting(string $orderId): ?PaymentSetting
+    {
+        $transaction = Transaction::where('invoice', $this->baseInvoice($orderId))->with('warehouse.outlet')->first();
 
-            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
-        }
+        return PaymentSetting::forOutlet($transaction?->warehouse?->outlet);
+    }
+
+    /** Payload value as text; null when it is missing, empty or not text at all: anyone can post anything here. */
+    private function text(Request $request, string $key): ?string
+    {
+        $value = $request->input($key);
+
+        return (is_string($value) || is_numeric($value)) && trim($value) !== '' ? (string) $value : null;
+    }
+
+    private function error(string $message, int $status): JsonResponse
+    {
+        return response()->json(['status' => 'error', 'message' => $message], $status);
+    }
+
+    /** The details go to the log only: the response is visible to whoever sent the request. */
+    private function failed(array $context, Throwable $e): JsonResponse
+    {
+        Log::error(ucfirst($context['provider']).' Webhook Error', $context + [
+            'verification_result' => 'unknown',
+            'error_category' => 'exception',
+            'exception' => $e,
+        ]);
+
+        return $this->error('Webhook processing failed', 500);
     }
 
     /**
