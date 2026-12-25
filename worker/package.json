@@ -7,7 +7,12 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --test \"kassa/test/*.test.mjs\" \"restaurant/test/*.test.mjs\"",
+    "dev:kassa": "wrangler d1 migrations apply DB --local --persist-to kassa/.wrangler/demo -c kassa/wrangler.jsonc && wrangler dev --persist-to kassa/.wrangler/demo -c kassa/wrangler.jsonc --var APP_ENV:demo --var KASSA_DEMO_ENABLED:true",
+    "dev:restaurant": "wrangler d1 migrations apply DB --local --persist-to restaurant/.wrangler/demo -c restaurant/wrangler.jsonc && wrangler dev --persist-to restaurant/.wrangler/demo -c restaurant/wrangler.jsonc --var DEMO:1",
+    "deploy:kassa": "wrangler d1 migrations apply DB --remote -c kassa/wrangler.jsonc && wrangler deploy -c kassa/wrangler.jsonc",
+    "deploy:restaurant": "wrangler d1 migrations apply DB --remote -c restaurant/wrangler.jsonc && wrangler deploy -c restaurant/wrangler.jsonc",
+    "deploy:restaurant-online": "wrangler d1 migrations apply DB --remote -c restaurant/wrangler.online.jsonc && wrangler deploy -c restaurant/wrangler.online.jsonc",
+    "test": "node --test \"*/test/*.test.mjs\"",
     "test:kassa": "node --test \"kassa/test/*.test.mjs\"",
     "test:restaurant": "node --test \"restaurant/test/*.test.mjs\""
   },

@@ -336,6 +336,30 @@ describe('касса: вход, продажи, возвраты, приход, 
     expect(await get(`/journal?q=${encodeURIComponent('Нигора')}`), 200, { total: 1, 'entries.0.number': sale.number });
   });
 
+  test('журнал длиннее 100 операций каждого вида', async () => {
+    const p = await product();
+    const at = toDb(Date.now());
+    const insert = (table, cols, values) => run(
+      `INSERT INTO ${table} (${cols}, number, store_id, uuid, created_at, updated_at)
+       SELECT ${values}, value, ?1, lower(hex(randomblob(16))), ?2, ?2 FROM json_each(?3)`,
+      store, at, JSON.stringify(Array.from({ length: 110 }, (_, i) => i + 1)),
+    );
+    await insert('kassa_sales', 'payment, total, cost_total', "'card', 1000, 500");
+    await insert('kassa_returns', 'sale_id, payment, reason, total, cost_total', "value, 'card', 'Брак', 1000, 500");
+    await insert('kassa_incomes', 'total', '700');
+    await insert('kassa_audits', 'employee_id', 'NULL');
+    await run("INSERT INTO kassa_income_items (income_id, product_id, name, qty, cost, store_id) SELECT id, ?, 'Товар', 7, 100, store_id FROM kassa_incomes", p.id);
+    await run("INSERT INTO kassa_audit_items (audit_id, product_id, name, expected, actual, cost, store_id) SELECT id, ?, 'Товар', 10, 8, 500, store_id FROM kassa_audits", p.id);
+    await loginAs(owner, '1111');
+    for (const type of ['sale', 'ret', 'inc', 'aud']) {
+      const { entries } = expect(await get(`/journal?type=${type}&limit=160`), 200, { total: 110, 'counts.all': 440 }).body;
+      assert.equal(entries.length, 110);
+      const last = entries.at(-1);
+      assert.deepEqual([last.number, last.sale_number ?? last.units ?? last.shortage_qty ?? last.total], [1, { sale: 1000, ret: 1, inc: 7, aud: 2 }[type]]);
+    }
+    assert.equal(expect(await get('/journal?limit=160'), 200).body.entries.length, 160);
+  });
+
   test('продавец не управляет сотрудниками, магазином и не удаляет товары', async () => {
     const p = await product();
     await loginAs(seller, '2222');

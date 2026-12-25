@@ -487,7 +487,7 @@ function deployModeOf(env) {
 var isDemoEnv = (env) => !!env && (env.DEMO === "1" || env.DEMO === "true");
 var DEMO_HINT = "Демо: администратор — PIN 1111, официант — 2222, повар — 3333, кассир — 4444";
 function deployModeName(mode) {
-  return mode === "online" ? "Онлайн-сервер" : "Локальный сервер ресторана";
+  return mode === "online" ? "Онлайн-сервер" : "Основной сервер ресторана";
 }
 var Ctx = class {
   constructor(env, db) {
@@ -6040,13 +6040,15 @@ async function demoReset(env, now = nowMs()) {
 /**
  * Перед запросом к API демо: пустая база — заполнить; демо простаивало DEMO_IDLE_MINUTES — пересоздать
  * относительно текущего времени. Пересоздаёт один запрос (атомарный «захват» по updated_at магазина), остальные
- * параллельные запросы работают с прежними данными.
+ * параллельные запросы работают с прежними данными. Если в базе настоящий ресторан (DEMO=1 включили по ошибке),
+ * демо его не трогает.
  */
 async function demoFresh(env) {
   const db = new Db(env.DB);
-  const row = await db.first("SELECT updated_at, (SELECT MAX(last_used_at) FROM kassa_tokens) AS used FROM kassa_stores WHERE id = 1");
+  const row = await db.first("SELECT is_demo, updated_at, (SELECT MAX(last_used_at) FROM kassa_tokens) AS used FROM kassa_stores ORDER BY is_demo LIMIT 1");
   const now = nowMs();
   if (row) {
+    if (!row.is_demo) return;
     const last = Math.max(row.updated_at ? parseDb(row.updated_at) : 0, row.used ? parseDb(row.used) : 0);
     if (now - last < DEMO_IDLE_MINUTES * 6e4) return;
     const claim = await db.run("UPDATE kassa_stores SET updated_at = ? WHERE id = 1 AND updated_at IS ?", fmtDb(now), row.updated_at);

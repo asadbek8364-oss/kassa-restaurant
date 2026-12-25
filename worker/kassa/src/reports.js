@@ -2,6 +2,7 @@
 // (D1 — это SQLite), поэтому порядок строк при равенстве тоже прежний.
 
 import { fromDb, toDb } from './clock.js';
+import { IDS, idList } from './db.js';
 import * as P from './presenter.js';
 import { assoc, cmpTuple, phpRound, phpTrim } from './util.js';
 
@@ -401,22 +402,20 @@ export async function journal(ctx, type, query, offset, limit) {
 async function journalEntries(ctx, type, docs) {
   if (!docs.length) return [];
   const emps = await P.employeesById(ctx, docs.map((d) => d.employee_id));
-  const ids = docs.map((d) => d.id);
-  const list = ids.map(() => '?').join(', ');
+  const ids = idList(docs.map((d) => d.id));
   const sid = ctx.store.id;
   let extra = new Map();
   if (type === 'sale') {
-    const rows = await ctx.db.all(`SELECT sale_id AS id, SUM(shortage) AS v FROM kassa_sale_items WHERE sale_id IN (${list}) AND store_id = ? GROUP BY sale_id`, ...ids, sid);
+    const rows = await ctx.db.all(`SELECT sale_id AS id, SUM(shortage) AS v FROM kassa_sale_items WHERE sale_id IN ${IDS} AND store_id = ? GROUP BY sale_id`, ids, sid);
     extra = new Map(rows.map((r) => [r.id, r.v]));
   } else if (type === 'ret') {
-    const saleIds = [...new Set(docs.map((d) => d.sale_id))];
-    const rows = await ctx.db.all(`SELECT id, number FROM kassa_sales WHERE id IN (${saleIds.map(() => '?').join(', ')}) AND store_id = ?`, ...saleIds, sid);
+    const rows = await ctx.db.all(`SELECT id, number FROM kassa_sales WHERE id IN ${IDS} AND store_id = ?`, idList(docs.map((d) => d.sale_id)), sid);
     extra = new Map(rows.map((r) => [r.id, r.number]));
   } else if (type === 'inc') {
-    const rows = await ctx.db.all(`SELECT income_id AS id, SUM(qty) AS v FROM kassa_income_items WHERE income_id IN (${list}) AND store_id = ? GROUP BY income_id`, ...ids, sid);
+    const rows = await ctx.db.all(`SELECT income_id AS id, SUM(qty) AS v FROM kassa_income_items WHERE income_id IN ${IDS} AND store_id = ? GROUP BY income_id`, ids, sid);
     extra = new Map(rows.map((r) => [r.id, r.v]));
   } else {
-    const rows = await ctx.db.all(`SELECT * FROM kassa_audit_items WHERE audit_id IN (${list}) AND store_id = ? ORDER BY id`, ...ids, sid);
+    const rows = await ctx.db.all(`SELECT * FROM kassa_audit_items WHERE audit_id IN ${IDS} AND store_id = ? ORDER BY id`, ids, sid);
     for (const r of rows) {
       if (!extra.has(r.audit_id)) extra.set(r.audit_id, []);
       extra.get(r.audit_id).push(r);

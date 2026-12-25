@@ -513,6 +513,32 @@ describe('ресторан: оплата картой на терминале', 
 
 // ================================================================ синхронизация
 
+describe('ресторан: демо (DEMO=1)', () => {
+  const visit = () => main.call('GET', '/restaurant/options?app=admin', { env: { DEMO: '1' } });
+  const idle = () => main.run("UPDATE kassa_stores SET updated_at = '2026-01-01 00:00:00'");
+
+  test('пустая база заполняется, после простоя данные создаются заново', async () => {
+    await main.clear();
+    expect(await visit(), 200, { needs_setup: false, 'store.is_demo': true });
+    assert.equal(await main.count('restaurant_dishes'), 22);
+    await main.run('DELETE FROM restaurant_order_items');
+    await visit();
+    assert.equal(await main.count('restaurant_order_items'), 0, 'с демо работают — данные прежние');
+    await idle();
+    await visit();
+    assert.notEqual(await main.count('restaurant_order_items'), 0);
+  });
+
+  test('настоящий ресторан демо не стирает', async () => {
+    await freshRestaurant();
+    await openOrder(await login('waiter'), r.t1, [line(r.plov)]);
+    await main.run('DELETE FROM kassa_tokens');
+    await idle();
+    expect(await visit(), 200, { 'store.name': 'Навруз', demo_hint: null });
+    assert.deepEqual([await main.count('restaurant_dishes'), await main.count('restaurant_orders')], [2, 1]);
+  });
+});
+
 describe('ресторан: синхронизация с онлайн-сервером', () => {
   const URL_ONLINE = 'https://online.test';
   let admin;
