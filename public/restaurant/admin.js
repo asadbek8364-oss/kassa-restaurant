@@ -2,6 +2,8 @@
  * Админка ресторана: главная, меню и стоп-лист, столики, сотрудники и PIN, заказы (с отметками «готовится /
  * готово / подано», повторной печатью кухонного чека и оплатами через терминал), отчёты, склад (касса),
  * настройки — параметры ресторана, принтер кухни, платёжный терминал кассы, режим сервера и синхронизация.
+ * В версии для Cloudflare (R.worker) сервер не видит принтер и терминал в сети ресторана, а склада и кассы рядом нет —
+ * такие настройки и разделы там не показываются.
  */
 'use strict';
 (function () {
@@ -21,7 +23,7 @@
   const SECTIONS = [
     ['home', 'Главная'], ['menu', 'Меню'], ['tables', 'Столики'], ['staff', 'Сотрудники'],
     ['orders', 'Заказы'], ['reports', 'Отчёты'], ['stock', 'Склад'], ['settings', 'Настройки'],
-  ];
+  ].filter(([key]) => !(R.worker && key === 'stock'));
   const svg = (name) => raw('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>');
   const PAY = { cash: 'Наличные', card: 'Карта' };
 
@@ -143,7 +145,7 @@
         <p class="sub">Последний приём данных: ${s.last_push ? R.dateTime(s.last_push.finished_at) + (s.last_push.status === 'failed' ? ' — с ошибками' : '') : 'ещё не было'}</p>
         <a class="btn btn-sm" href="#settings">Sync-токен ресторана</a></div>`;
     }
-    return html`<div class="card"><div class="card-h"><h2>Синхронизация</h2><span class="mode-badge local">локальный сервер</span></div>
+    return html`<div class="card"><div class="card-h"><h2>Синхронизация</h2><span class="mode-badge local">${R.worker ? 'Cloudflare' : 'локальный сервер'}</span></div>
       ${s.configured ? html`<p class="sub">С ${s.url} · ежедневно в ${s.schedule}</p>
           <p>Последняя: ${s.last ? R.dateTime(s.last.finished_at || s.last.started_at) + ' — ' + (s.last.status === 'ok' ? 'успешно' : s.last.status === 'running' ? 'идёт' : 'ошибка') : 'ещё не было'}</p>
           <p class="sub">Ждут отправки: заказы ${s.pending.orders}, продажи ${s.pending.sales}, склад ${s.pending.stock}, справочники ${s.pending.menu}</p>
@@ -218,14 +220,14 @@
     if (!d) return;
     A.data.staff = d.staff;
     actions(html`<button class="btn btn-primary" data-act="editStaff">+ Сотрудник</button>`);
-    const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen', seller: '/kassa/' }; // адрес приложения роли (подпись)
+    const home = { owner: '/admin', admin: '/admin', waiter: '/waiter', cashier: '/cashier', cook: '/kitchen', seller: R.worker ? '' : '/kassa/' }; // адрес приложения роли (подпись)
     const me = R.me.employee;
     const foreignAdmin = (e) => e.role === 'admin' && me.role !== 'owner' && e.id !== me.id; // другого администратора меняет владелец
     view(html`<section class="card"><div class="card-h"><h2>Команда</h2><span class="sub">Вход по PIN: роль определяет, какое приложение откроется</span></div>
       <div class="list">${d.staff.map((e) => html`<div class="list-row${e.active ? '' : ' off'}">
         <span class="avatar sm ${e.role}">${R.initials(e.name)}</span>
         <div class="grow"><div class="t">${e.name}${e.active ? '' : html` <span class="pill">отключён</span>`}${e.global ? html` <span class="pill violet">все рестораны</span>` : ''}</div>
-          <div class="s">${e.role_name} · ${home[e.role] || ''}${e.phone ? ' · ' + e.phone : ''}</div></div>
+          <div class="s">${[e.role_name, home[e.role], e.phone].filter(Boolean).join(' · ')}</div></div>
         ${e.global ? '' : foreignAdmin(e) ? html`<span class="sub">меняет владелец</span>` : html`<button class="btn btn-sm" data-act="editStaff" data-id="${e.id}">Изменить</button>
           ${e.id === me.id ? '' : html`<button class="btn btn-sm${e.active ? '' : ' btn-soft'}" data-act="toggleStaff" data-id="${e.id}">${e.active ? 'Отключить' : 'Вернуть'}</button>`}`}
       </div>`)}</div></section>`);
@@ -383,14 +385,14 @@
     return html`<section class="card"><div class="card-h"><h2>Принтер кухни</h2></div>
       <form data-submit="savePrinter">
         <div class="field"><label for="p-mode">Способ печати</label><select class="select" id="p-mode" name="printer_mode" data-change="printerMode">
-          ${[['off', 'Не печатать'], ['network', 'Сетевой принтер ESC/POS (IP и порт)'], ['browser', 'Печать из браузера на экране кухни']].map(([v, l]) => html`<option value="${v}"${raw(st.printer_mode === v ? ' selected' : '')}>${l}</option>`)}</select></div>
+          ${[['off', 'Не печатать'], ['network', 'Сетевой принтер ESC/POS (IP и порт)'], ['browser', 'Печать из браузера на экране кухни']].filter(([v]) => !(R.worker && v === 'network')).map(([v, l]) => html`<option value="${v}"${raw(st.printer_mode === v ? ' selected' : '')}>${l}</option>`)}</select></div>
         <div data-printer="network"${raw(st.printer_mode === 'network' ? '' : ' hidden')}>
           <div class="row2"><div class="field"><label for="p-host">IP-адрес принтера</label><input class="input mono" id="p-host" name="printer_host" value="${st.printer_host || ''}" placeholder="192.168.1.50" inputmode="decimal"></div>
             <div class="field"><label for="p-port">Порт</label><input class="input mono" id="p-port" name="printer_port" type="number" min="1" max="65535" value="${st.printer_port || 9100}"></div></div>
         </div>
         ${R.demo ? html`<p class="pill info" style="margin-bottom:12px">Демо: принтер виртуальный — напечатанные чеки видны в лаунчере, раздел «Принтер кухни»</p>` : ''}
         <div data-printer="browser"${raw(st.printer_mode === 'browser' ? '' : ' hidden')}><p class="sub">Чеки печатает экран кухни (/kitchen) через окно печати браузера. Чтобы печать шла без диалога, запустите на кухонном компьютере Chrome с флагом <code>--kiosk-printing</code>.</p></div>
-        <div class="row2"><div class="field"><label for="p-cp">Кодовая страница кириллицы</label><select class="select" id="p-cp" name="printer_codepage">${d.codepages.map((c) => html`<option value="${c}"${raw(st.printer_codepage === c ? ' selected' : '')}>${c === 'cp866' ? 'CP866 (ESC t 17)' : 'Windows-1251 (ESC t 46)'}</option>`)}</select></div>
+        <div class="row2"><div class="field"${raw(R.worker ? ' hidden' : '')}><label for="p-cp">Кодовая страница кириллицы</label><select class="select" id="p-cp" name="printer_codepage">${d.codepages.map((c) => html`<option value="${c}"${raw(st.printer_codepage === c ? ' selected' : '')}>${c === 'cp866' ? 'CP866 (ESC t 17)' : 'Windows-1251 (ESC t 46)'}</option>`)}</select></div>
           <div class="field"><label for="p-w">Символов в строке</label><select class="select" id="p-w" name="printer_width">${d.widths.map((w) => html`<option value="${w}"${raw(st.printer_width === w ? ' selected' : '')}>${w}${w === 48 ? ' — лента 80 мм' : w === 32 ? ' — лента 58 мм' : ''}</option>`)}</select></div></div>
         <div class="form-actions"><button type="button" class="btn" data-act="testPrint"${raw(st.printer_mode === 'off' ? ' disabled' : '')}>Тестовая печать</button><button class="btn btn-primary">Сохранить</button></div>
       </form>
@@ -403,13 +405,14 @@
 
   function terminalSettings(st, driver) {
     return html`<section class="card"><div class="card-h"><h2>Платёжный терминал кассы</h2>${st.terminal_enabled ? html`<span class="pill ${st.terminal_test ? 'info' : 'ok'}">${st.terminal_test ? 'тестовый режим' : 'включён'}</span>` : html`<span class="pill">выключен</span>`}</div>
-      <p class="sub">У кассира при оплате картой сумма уходит на банковский терминал в локальной сети; заказ закрывается только после подтверждения оплаты.</p>
+      <p class="sub">${R.worker ? 'Облачный сервер не подключается к терминалу в сети ресторана, поэтому здесь есть только тестовый режим. Без терминала кассир отмечает оплату картой сам.'
+    : 'У кассира при оплате картой сумма уходит на банковский терминал в локальной сети; заказ закрывается только после подтверждения оплаты.'}</p>
       <form data-submit="saveTerminal">
         <label class="check"><input type="checkbox" name="terminal_enabled"${raw(st.terminal_enabled ? ' checked' : '')}> Оплата картой через терминал</label>
         <label class="check"><input type="checkbox" name="terminal_test"${raw(st.terminal_test ? ' checked' : '')}> Тестовый режим — эмулятор: имитирует оплату и отказ, деньги не списываются</label>
-        <div class="row2" style="margin-top:8px"><div class="field"><label for="tm-host">Адрес терминала</label><input class="input mono" id="tm-host" name="terminal_host" value="${st.terminal_host || ''}" placeholder="192.168.1.60" inputmode="decimal"></div>
+        <div class="row2" style="margin-top:8px"${raw(R.worker ? ' hidden' : '')}><div class="field"><label for="tm-host">Адрес терминала</label><input class="input mono" id="tm-host" name="terminal_host" value="${st.terminal_host || ''}" placeholder="192.168.1.60" inputmode="decimal"></div>
           <div class="field"><label for="tm-port">Порт</label><input class="input mono" id="tm-port" name="terminal_port" type="number" min="1" max="65535" value="${st.terminal_port || ''}" placeholder="8888"></div></div>
-        <p class="sub">Драйвер: <span class="mono">${driver}</span>${driver === 'json' ? ' — протокол-образец (JSON по TCP). Настоящий терминал подключается своим драйвером: протокол зависит от модели терминала и банка — см. docs/restaurant.md.' : ''}</p>
+        <p class="sub"${raw(R.worker ? ' hidden' : '')}>Драйвер: <span class="mono">${driver}</span>${driver === 'json' ? ' — протокол-образец (JSON по TCP). Настоящий терминал подключается своим драйвером: протокол зависит от модели терминала и банка — см. docs/restaurant.md.' : ''}</p>
         <div class="form-actions"><button type="button" class="btn" data-act="testTerminal"${raw(st.terminal_enabled ? '' : ' disabled')}>Проверить связь</button><button class="btn btn-primary">Сохранить</button></div>
       </form></section>`;
   }
@@ -432,12 +435,13 @@
     }
     return html`<section class="card" style="grid-column:1/-1"><div class="card-h"><h2>Сервер и синхронизация</h2><span class="mode-badge local">DEPLOY_MODE=local</span></div>
       ${R.demo ? html`<p class="pill info">Демо: онлайн-сервер имитируется — «Проверить связь» и «Синхронизировать сейчас» работают без сети</p>` : ''}
-      <p>Это <b>локальный сервер ресторана</b>: официанты, кухня и печать работают в локальной сети без интернета. Раз в день (в ${sy.schedule}, ${sy.timezone}) он отправляет на онлайн-сервер завершённые заказы, продажи и движения склада и получает меню, цены, столики, сотрудников и настройки.</p>
+      <p>${R.worker ? html`Это <b>основной сервер ресторана</b> в Cloudflare. Онлайн-сервер для копии данных не обязателен. Если он подключён, раз в день`
+    : html`Это <b>локальный сервер ресторана</b>: официанты, кухня и печать работают в локальной сети без интернета. Раз в день`} (в ${sy.schedule}, ${sy.timezone}) он отправляет на онлайн-сервер завершённые заказы, продажи и движения склада и получает меню, цены, столики, сотрудников и настройки.</p>
       ${!sy.configured ? html`<p class="pill">Синхронизация не настроена — ресторан работает автономно</p>`
         : sy.pending_total ? html`<p class="pill ${sy.attention ? 'bad' : 'warn'}">Ждут отправки: заказы ${sy.pending.orders}, продажи ${sy.pending.sales}, склад ${sy.pending.stock}, справочники ${sy.pending.menu}</p>` : html`<p class="pill ok">Всё отправлено</p>`}
       <form data-submit="saveSync" style="margin-top:12px">
         <div class="row2"><div class="field"><label for="y-url">Адрес онлайн-сервера</label><input class="input mono" id="y-url" name="url" type="url" required value="${sy.url || ''}" placeholder="https://restoran.example.uz"></div>
-          <div class="field"><label for="y-token">Sync-токен</label><input class="input mono" id="y-token" name="token" autocomplete="off" placeholder="${sy.token_set ? 'сохранён — введите новый, чтобы заменить' : 'rs_… из онлайн-админки'}"></div></div>
+          <div class="field"><label for="y-token">Sync-токен</label><input class="input mono" id="y-token" name="token" autocomplete="off" placeholder="${R.worker ? (sy.token_set ? 'задан секретом SYNC_TOKEN — нужен, только если меняете адрес' : 'сначала задайте секрет SYNC_TOKEN') : sy.token_set ? 'сохранён — введите новый, чтобы заменить' : 'rs_… из онлайн-админки'}"></div></div>
         <div class="form-actions" style="justify-content:flex-start"><button class="btn btn-primary">Сохранить</button>
           <button type="button" class="btn" data-act="syncPing"${raw(sy.configured ? '' : ' disabled')}>Проверить связь</button>
           <button type="button" class="btn" data-act="syncNow"${raw(sy.configured ? '' : ' disabled')}>Синхронизировать сейчас</button></div>
@@ -620,12 +624,12 @@
     },
     openApps() {
       R.modal(html`<h2>Приложения ресторана</h2><p class="sub">Каждое ставится на устройство отдельно: откройте адрес и выберите «Установить» или «На экран Домой».</p>
-        <div class="list">${[['waiter', 'Официант', 'телефон или планшет официанта'], ['cashier', 'Кассир', 'планшет или компьютер на кассе: навынос и оплата'], ['kitchen', 'Кухня', 'настенный монитор на кухне, только просмотр'], ['admin', 'Админка', 'этот экран'], ['kassa', 'Касса и склад', 'склад, приход, инвентаризация, прогнозы']].map(([a, n, s]) => html`<a class="list-row" href="${R.urls[a]}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${n}</div><div class="s">${new URL(R.urls[a], location.href).href} · ${s}</div></div></a>`)}</div>`);
+        <div class="list">${[['waiter', 'Официант', 'телефон или планшет официанта'], ['cashier', 'Кассир', 'планшет или компьютер на кассе: навынос и оплата'], ['kitchen', 'Кухня', 'настенный монитор на кухне, только просмотр'], ['admin', 'Админка', 'этот экран'], ['kassa', 'Касса и склад', 'склад, приход, инвентаризация, прогнозы']].filter(([a]) => !(R.worker && a === 'kassa')).map(([a, n, s]) => html`<a class="list-row" href="${R.urls[a]}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${n}</div><div class="s">${new URL(R.urls[a], location.href).href} · ${s}</div></div></a>`)}</div>`);
     },
     async switchStore(el) {
       if (el.value === 'new') {
         el.value = String(R.me.store.id);
-        R.modal(html`<h2>Новый ресторан</h2><p class="sub">Своё меню, столики, сотрудники, заказы и склад. На онлайн-сервере для каждого ресторана выпускается свой sync-токен.</p>
+        R.modal(html`<h2>Новый ресторан</h2><p class="sub">${R.worker ? 'Своё меню, столики, сотрудники и заказы.' : 'Своё меню, столики, сотрудники, заказы и склад. На онлайн-сервере для каждого ресторана выпускается свой sync-токен.'}</p>
           <form data-submit="createStore"><div class="field"><label for="n-name">Название</label><input class="input" id="n-name" name="name" required maxlength="60" autofocus></div>
           <div class="field"><label for="n-addr">Адрес</label><input class="input" id="n-addr" name="address" maxlength="120"></div>
           <div class="form-actions"><button type="button" class="btn" data-act="modalClose">Отмена</button><button class="btn btn-primary">Создать</button></div></form>`);

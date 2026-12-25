@@ -1,0 +1,4 @@
+node_modules/
+.wrangler/
+# секреты для локального запуска (wrangler dev)
+.dev.vars*

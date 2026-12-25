@@ -1,9 +1,12 @@
 /*
  * «Касса и склад» — касса и складской учёт для магазинов аксессуаров для телефонов.
- * Данные и все расчёты — на сервере (Laravel, /api/kassa): остатки, суммы чеков, сдача,
+ * Данные и все расчёты — на сервере (Laravel или Cloudflare Worker, /api/kassa): остатки, суммы чеков, сдача,
  * возвраты, отчёты, прогнозы и журнал. Сотрудник входит по PIN; владелец переключается между магазинами.
  * На устройстве хранятся черновики (по магазину), копия каталога для работы без связи
  * и очередь чеков, пробитых без связи: они уходят на сервер сами, повтор не создаёт дублей (client_uuid).
+ *
+ * Файл общий для обеих версий программы. В версии для Cloudflare (папка worker/) у страницы метка
+ * <body data-edition="worker">: PIN там вводят системной клавиатурой устройства, а не нарисованной панелью.
  */
 'use strict';
 (function () {
@@ -14,6 +17,7 @@
   const QUEUE_KEY = 'kassa-sklad:queue:v1'; // чеки, пробитые без связи
   const SNAP_KEY = 'kassa-sklad:snapshot:v1'; // копия каталога и входа для запуска без связи
   const DAY = 864e5;
+  const PIN_FIELD = document.body.dataset.edition === 'worker'; // PIN — обычным полем ввода
   const ZXING_URL = 'vendor/zxing-0.21.3/index.min.js'; // @zxing/library из npm без изменений: сканер работает и без интернета
 
   const CATS = [
@@ -2384,11 +2388,24 @@
   function empTile(e) {
     return html`<button class="emp-tile${U.pin.pick === e.id ? ' on' : ''}" data-act="pinPick" data-id="${e.id}"><span class="avatar lg ${e.role}">${initials(e.name)}</span><span class="emp-name">${e.name}</span><span class="emp-role">${ROLES[e.role]}</span></button>`;
   }
-  function pinPad() {
+  const pinDots = (pin) => Array.from({ length: Math.max(4, pin.length) }, (_, i) => html`<i class="${i < pin.length ? 'on' : ''}"></i>`);
+  /** Поле PIN: системная клавиатура устройства (на телефоне — цифровая), поверх точек — прозрачный input. */
+  function pinField() {
     const st = U.pin;
-    const n = Math.max(4, st.pin.length);
     return html`<div class="pin">
-      <div class="pin-dots" id="pin-dots" aria-label="Введено цифр: ${st.pin.length}">${Array.from({ length: n }, (_, i) => html`<i class="${i < st.pin.length ? 'on' : ''}"></i>`)}</div>
+      <label class="pin-field" for="pin-input">
+        <span class="pin-dots" id="pin-dots" aria-hidden="true">${pinDots(st.pin)}</span>
+        <input class="pin-input" id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="PIN, от 4 до 6 цифр" value="${st.pin}" data-in="pinInput" data-enter="pinEnter"${raw(U.busy ? ' disabled' : '')}>
+      </label>
+      <p class="err center" id="pin-err" role="alert">${st.err || ''}</p>
+      <button class="btn btn-primary pin-go${U.busy ? ' busy' : ''}" id="pin-ok" data-act="pinSubmit"${raw(st.pin.length < 4 || U.busy ? ' disabled' : '')}>${ic('check')}Войти</button>
+    </div>`;
+  }
+  function pinPad() {
+    if (PIN_FIELD) return pinField();
+    const st = U.pin;
+    return html`<div class="pin">
+      <div class="pin-dots" id="pin-dots" aria-label="Введено цифр: ${st.pin.length}">${pinDots(st.pin)}</div>
       <p class="err center" role="alert">${st.err || ''}</p>
       <div class="pin-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => html`<button data-act="pinKey" data-v="${d}">${d}</button>`)}<button data-act="pinKey" data-v="back" aria-label="Стереть">${ic('backspace')}</button><button data-act="pinKey" data-v="0">0</button><button class="pin-ok${U.busy ? ' busy' : ''}" data-act="pinSubmit" aria-label="Войти"${raw(st.pin.length < 4 || U.busy ? ' disabled' : '')}>${ic('check')}</button></div>
     </div>`;
@@ -2396,6 +2413,17 @@
   function refreshPin() {
     document.querySelectorAll('.emp-tile').forEach((t) => t.classList.toggle('on', Number(t.dataset.id) === U.pin.pick));
     setHTML($('#pin-area'), U.pin.pick ? pinPad() : '');
+  }
+  /** Точки, ошибка и кнопка — без перерисовки поля, чтобы системная клавиатура не закрывалась. */
+  function pinUpdate() {
+    const st = U.pin;
+    setHTML($('#pin-dots'), pinDots(st.pin));
+    setHTML($('#pin-err'), st.err || '');
+    $('#pin-ok').disabled = st.pin.length < 4 || U.busy;
+  }
+  function focusPin() {
+    const el = $('#pin-input'); // есть только в версии с полем ввода
+    if (el && !el.disabled) el.focus({ preventScroll: true });
   }
   async function pinSubmit() {
     const st = U.pin;
@@ -2419,12 +2447,14 @@
       st.err = e.message;
       refreshPin();
       shake($('#pin-dots'));
+      focusPin();
     }
   }
   function openSwitch(pick) {
     U.pin = { pick: pick || null, pin: '', err: '' };
     openSheet(html`${sheetHead('Кто на кассе?', 'Выберите сотрудника и введите его PIN')}
       <div class="sheet-body"><div class="emp-grid">${D.employees.filter((e) => e.active).map(empTile)}</div><div id="pin-area">${U.pin.pick ? pinPad() : ''}</div></div>`);
+    focusPin();
   }
   async function startSession() {
     cache.clear();
@@ -2503,13 +2533,13 @@
     if (!o.setup_ready) {
       return html`<section class="auth">
         <div class="auth-head"><span class="auth-logo">${ic('store', 'i-lg')}</span><div><h2>Установка закрыта</h2><p class="sec-sub">Касса ещё не настроена, но мастер первого запуска на этом сервере выключен.</p></div></div>
-        <section class="card"><p class="sec-sub">Администратору: задайте код установки в файле <span class="mono">.env</span> на сервере — строку <span class="mono">KASSA_SETUP_CODE=…</span> — и обновите эту страницу. Код понадобится один раз, при создании магазина.</p><button class="btn" data-act="authRetry">Обновить</button></section>
+        <section class="card"><p class="sec-sub">Администратору: ${o.setup_closed_hint || html`задайте код установки в файле <span class="mono">.env</span> на сервере — строку <span class="mono">KASSA_SETUP_CODE=…</span>`} — и обновите эту страницу. Код понадобится один раз, при создании магазина.</p><button class="btn" data-act="authRetry">Обновить</button></section>
       </section>`;
     }
     return html`<section class="auth">
       <div class="auth-head"><span class="auth-logo">${ic('store', 'i-lg')}</span><div><h2>Первая настройка</h2><p class="sec-sub">Создайте магазин и владельца. Продавцов владелец добавит потом.</p></div></div>
       <form class="card" data-submit="setup" novalidate>
-        ${o.setup_code_required ? html`<div class="field"><label for="su-code">Код установки</label><input class="input mono" id="su-code" name="setup_code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="KASSA_SETUP_CODE из .env"><span class="hint">Его задаёт администратор в файле .env на сервере. Нужен один раз.</span></div>` : ''}
+        ${o.setup_code_required ? html`<div class="field"><label for="su-code">Код установки</label><input class="input mono" id="su-code" name="setup_code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="KASSA_SETUP_CODE"><span class="hint">${o.setup_code_hint || 'Его задаёт администратор в файле .env на сервере. Нужен один раз.'}</span></div>` : ''}
         <div class="field"><label for="su-store">Название магазина</label><input class="input" id="su-store" name="store_name" maxlength="60" autocomplete="off" placeholder="Например, Mobi Aksessuar"></div>
         <div class="field"><label for="su-owner">Имя владельца</label><input class="input" id="su-owner" name="owner_name" maxlength="60" autocomplete="off" placeholder="Имя и фамилия"></div>
         <div class="field-grid">
@@ -2710,6 +2740,7 @@
       refreshPin();
       const area = $('#pin-area');
       if (area && area.scrollIntoView) area.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
+      focusPin(); // в обработчике нажатия — так телефон сразу открывает цифровую клавиатуру
     },
     pinKey(el) {
       const st = U.pin;
@@ -3084,6 +3115,13 @@
 
   let jTimer = 0;
   const IN = {
+    pinInput(el) {
+      const v = el.value.replace(/\D/g, '').slice(0, 6);
+      if (el.value !== v) el.value = v;
+      U.pin.pin = v;
+      U.pin.err = '';
+      pinUpdate();
+    },
     saleQ(el) {
       U.saleQ = el.value;
       if (isWide()) setHTML($('#sale-grid'), saleGrid());
@@ -3179,6 +3217,7 @@
     else onMiss(code);
   }
   const ENTER = {
+    pinEnter: () => pinSubmit(),
     saleEnter(el) {
       enterCode(el, (p) => {
         const r = addToCart(p.id);
@@ -3333,7 +3372,10 @@
       }
       // PIN с клавиатуры, когда открыта панель ввода
       const typing = e.target.closest && e.target.closest('input, textarea, select');
-      if (!typing && $('#pin-area .pin') && $('#dialog').hidden) {
+      if (!typing && $('#pin-input') && $('#dialog').hidden) {
+        // поле PIN не в фокусе: переводим фокус, и цифра попадает в него сама
+        if (/^\d$/.test(e.key) || e.key === 'Backspace') { focusPin(); return; }
+      } else if (!typing && $('#pin-area .pin') && $('#dialog').hidden) {
         if (/^\d$/.test(e.key)) { e.preventDefault(); ACT.pinKey({ dataset: { v: e.key } }); return; }
         if (e.key === 'Backspace') { e.preventDefault(); ACT.pinKey({ dataset: { v: 'back' } }); return; }
         if (e.key === 'Enter') { e.preventDefault(); pinSubmit(); return; }

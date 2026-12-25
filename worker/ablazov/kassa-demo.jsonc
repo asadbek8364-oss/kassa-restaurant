@@ -1,0 +1,37 @@
+// Демо «Кассы» владельца: https://ablazov.org/projects/demo/kassa/ — свой воркер и своя база, рабочие данные не видит.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "kassa-demo",
+  "main": "../kassa/src/index.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "assets": {
+    "directory": "../kassa/public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "kassa-demo", "database_id": "e6ba3f37-e938-4518-9e22-902291bc97b7", "migrations_dir": "../kassa/migrations" }
+  ],
+  "vars": {
+    "APP_ENV": "demo",
+    "KASSA_DEMO_ENABLED": "true",
+    "KASSA_TIMEZONE": "Asia/Tashkent",
+    "KASSA_TOKEN_TTL_DAYS": "30",
+    "KASSA_BASE": "/projects/demo/kassa",
+    "KASSA_API_BASE": "/projects/demo/kassa-api",
+    // страница демо ходит в API демо (window.KASSA_API подставляется в index.html), на телефон ставится отдельным приложением
+    "KASSA_INJECT_API": "true",
+    "KASSA_APP_ID": "/projects/demo/kassa/"
+  },
+  // каждую ночь в 02:17 по Ташкенту — свежие демо-магазины
+  "triggers": { "crons": ["17 21 * * *"] },
+  "ratelimits": [
+    { "name": "LIMIT_PUBLIC", "namespace_id": "2101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LIMIT_SETUP", "namespace_id": "2102", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_LOGIN", "namespace_id": "2103", "simple": { "limit": 30, "period": 60 } },
+    { "name": "LIMIT_API", "namespace_id": "2104", "simple": { "limit": 300, "period": 60 } }
+  ]
+}

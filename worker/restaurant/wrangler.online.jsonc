@@ -1,0 +1,24 @@
+// Онлайн-сервер ресторана (необязательный): копия заказов, чеков и справочников для второго воркера или сервера.
+// Интерфейса нет — только API /api/restaurant/sync/* по токену и JSON-статус в корне.
+//
+//   npx wrangler secret put SYNC_TOKEN -c restaurant/wrangler.online.jsonc   (тот же токен, что у основного)
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "restaurant-app-online",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant-app-online", "migrations_dir": "migrations" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "online",
+    "BASE_PATH": "",
+    "KASSA_TIMEZONE": "Asia/Tashkent"
+  },
+  "ratelimits": [
+    { "name": "LIMIT_SYNC", "namespace_id": "3301", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}

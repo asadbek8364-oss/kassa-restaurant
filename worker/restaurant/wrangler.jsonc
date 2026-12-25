@@ -1,0 +1,33 @@
+// «Ресторан» на Cloudflare Workers + D1 — настройки для новой установки: админка, официант, кассир, кухня.
+// Установка по шагам: worker/README.md. Команды выполняются из папки worker/.
+//
+// Секреты здесь не хранятся, их задают командой:
+//   npx wrangler secret put KASSA_SETUP_CODE -c restaurant/wrangler.jsonc   (код мастера первого запуска)
+//   npx wrangler secret put SYNC_TOKEN -c restaurant/wrangler.jsonc         (только если нужен онлайн-сервер)
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "restaurant-app",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant-app", "migrations_dir": "migrations" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "local",
+    // путь приложения; пустой — в корне адреса: /admin/ /waiter/ /cashier/ /kitchen/
+    "BASE_PATH": "",
+    "KASSA_TIMEZONE": "Asia/Tashkent"
+  },
+  // синхронизация с онлайн-сервером, если он подключён: раз в день в 03:40 и повтор каждый час после сбоя
+  "triggers": { "crons": ["40 * * * *"] },
+  "ratelimits": [
+    { "name": "LIMIT_PUBLIC", "namespace_id": "3201", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LIMIT_SETUP", "namespace_id": "3202", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_LOGIN", "namespace_id": "3203", "simple": { "limit": 30, "period": 60 } },
+    { "name": "LIMIT_API", "namespace_id": "3204", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}

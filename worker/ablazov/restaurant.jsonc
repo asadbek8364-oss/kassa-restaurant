@@ -1,0 +1,29 @@
+// Рабочий «Ресторан» владельца: https://ablazov.org/projects/restaurant/ (/admin/ /waiter/ /kitchen/ /cashier/).
+// Для новой установки этот файл не нужен — берите worker/restaurant/wrangler.jsonc.
+// Секреты: KASSA_SETUP_CODE или прежний INSTALL_SECRET (код мастера), SYNC_TOKEN (тот же, что у restaurant-online).
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "restaurant",
+  "main": "../restaurant/src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "../restaurant/public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant", "database_id": "0bec90ef-1260-494a-a2a1-21a1cd69c091", "migrations_dir": "../restaurant/migrations" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "local",
+    "BASE_PATH": "/projects/restaurant",
+    "KASSA_TIMEZONE": "Asia/Tashkent"
+  },
+  // синхронизация с restaurant-online: 03:40 по Ташкенту, в остальные часы — повтор только после сбоя
+  "triggers": { "crons": ["40 * * * *"] },
+  "ratelimits": [
+    { "name": "LIMIT_PUBLIC", "namespace_id": "1201", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LIMIT_SETUP", "namespace_id": "1202", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_LOGIN", "namespace_id": "1203", "simple": { "limit": 30, "period": 60 } },
+    { "name": "LIMIT_API", "namespace_id": "1204", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}

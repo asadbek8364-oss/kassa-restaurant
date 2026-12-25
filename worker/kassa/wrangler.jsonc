@@ -1,0 +1,39 @@
+// «Касса и склад» на Cloudflare Workers + D1 — настройки для новой установки.
+// Установка по шагам: worker/README.md. Команды выполняются из папки worker/.
+//
+// Код мастера первого запуска здесь не хранится, это секрет Cloudflare:
+//   npx wrangler secret put KASSA_SETUP_CODE -c kassa/wrangler.jsonc
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "kassa-app",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "kassa-app", "migrations_dir": "migrations" }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "KASSA_TIMEZONE": "Asia/Tashkent",
+    "KASSA_TOKEN_TTL_DAYS": "30",
+    // путь приложения и путь API — те же, что у серверной версии
+    "KASSA_BASE": "/kassa",
+    "KASSA_API_BASE": "/api/kassa"
+  },
+  // лимиты запросов в минуту (как в обычной серверной версии): по IP, для API — по входу
+  "ratelimits": [
+    { "name": "LIMIT_PUBLIC", "namespace_id": "3101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LIMIT_SETUP", "namespace_id": "3102", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LIMIT_LOGIN", "namespace_id": "3103", "simple": { "limit": 30, "period": 60 } },
+    { "name": "LIMIT_API", "namespace_id": "3104", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}

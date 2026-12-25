@@ -1,7 +1,7 @@
 /* Оболочка «Кассы и склада» без сети: сначала сеть, при её отсутствии — сохранённая копия.
    Запросы к /api/kassa сюда не попадают: без связи приложение само продаёт по копии каталога
    и складывает чеки в очередь на устройстве (см. app.js). */
-const CACHE = 'kassa-v9';
+const CACHE = 'kassa-v10';
 const SHELL = ['./index.html', './styles.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './vendor/zxing-0.21.3/index.min.js'];
 const CDN = /^(fonts\.googleapis\.com|fonts\.gstatic\.com)$/; // только шрифты; скрипты с чужих сайтов не загружаем
 

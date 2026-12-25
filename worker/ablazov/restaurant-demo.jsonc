@@ -1,0 +1,26 @@
+// Демо ресторана владельца: https://ablazov.org/projects/demo/restaurant — своя база, рабочие данные не трогает.
+// PIN: админ 1111, официант 2222, повар 3333, кассир 4444. Данные воркер создаёт сам и обновляет после 30 минут простоя.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "restaurant-demo",
+  "main": "../restaurant/src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "../restaurant/public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "restaurant-demo", "database_id": "db925463-9a13-4de7-8729-64c317f27c55", "migrations_dir": "../restaurant/migrations" }
+  ],
+  "vars": {
+    "DEPLOY_MODE": "local",
+    "DEMO": "1",
+    "BASE_PATH": "/projects/demo/restaurant",
+    "KASSA_TIMEZONE": "Asia/Tashkent"
+  },
+  "ratelimits": [
+    { "name": "LIMIT_PUBLIC", "namespace_id": "2201", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LIMIT_LOGIN", "namespace_id": "2203", "simple": { "limit": 30, "period": 60 } },
+    { "name": "LIMIT_API", "namespace_id": "2204", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}
