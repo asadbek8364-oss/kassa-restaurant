@@ -16,6 +16,40 @@ All notable application releases are listed here. Git tags using the same
 - **Email verification disabled**: `User` no longer implements `MustVerifyEmail`; the `verified` middleware, verification routes/controllers, and `Auth/VerifyEmail` page are removed. The setup wizard and public registration now land users directly on the dashboard. `markEmailAsVerified()` remains available via the retained trait for seeders/tests.
 - `DineInSettingsSeeder` now sets `dine_in_pay_online_enabled = 0` to match the enforced behavior (only `pay_at_counter` is accepted).
 - `seed:demo` and `DemoSeeder` output now lists all three demo accounts with role and outlet scope.
+- Vite 6. The CI installs JS packages with `npm ci`; the lock file matches `package.json` again.
+- The deploy job runs only in the original repository. The demo site is published to GitHub Pages when `demo/` changes on `main`.
+
+### Security
+
+- **Restaurant sync**: a sync token can no longer change the owner (role, PIN), in either direction. Staff rows with an unknown PIN hash format are refused.
+- **PIN login** («Касса и склад», restaurant): a new PIN, another role or deactivation closes every earlier login of that employee. Only the owner can change another administrator. Wrong PINs are counted per device or address, so an outsider cannot lock the staff out; 30 wrong PINs per hour from unknown devices stop guessing from many addresses.
+- **Addresses entered in the restaurant admin**: the server connects to the printer and the card terminal only in the local network (`RESTAURANT_DEVICE_NETWORKS`), and in production to a sync server only at a public HTTPS address, without following redirects. A saved sync token is not sent to a new address.
+- **Payment webhooks**: Midtrans notifications are refused while no server key is set, and "paid" is accepted only when the amount covers the bill (Midtrans and Xendit).
+- **Error texts**: JSON answers with status 500 no longer contain the exception text (SQL, paths, data).
+- **API docs**: `/docs/api` is open to signed-in users only; `SCRAMBLE_DOCS_TOKEN` opens it to others.
+- **Headers**: the restaurant apps have an enforced Content-Security-Policy. The camera and USB are allowed for own pages again (barcode scanner, WebUSB receipt printer).
+- **Scripts from other sites**: the barcode scanner of the shop app is served from `public/kassa/vendor`, and label printing no longer loads a CDN script.
+- **Receipts**: control characters in names and comments no longer reach the ESC/POS printer.
+- **Dependencies**: `composer audit` and `npm audit` are clean. In `whatsapp-service` five findings remain, all from `extract-zip` in the Puppeteer version pinned by `whatsapp-web.js`; it only unpacks Chrome during installation.
+- **Mobile apps**: only the exact address of the shop, port included, counts as its own page, and links can open only `http`, `https`, `tel` and `mailto`.
+
+### Fixed
+
+- Card terminal: a late approval is no longer lost, and the cashier screen polls the terminal once at a time.
+- Cancelling the last dish cancels the order and frees the table; before, an open order for 0 stayed.
+- Signing in again without reloading the page no longer adds listeners and timers.
+- Documents of two shops with the same `uuid` or `client_uuid` no longer collide: before, one was lost or blocked the offline queue.
+- Sync: returns and records accepted in a later batch are no longer reported as failed.
+- Receipts: Қ, Ғ, Ҳ are printed as К, Г, Х instead of `?`.
+- WhatsApp service: a failed start of Chromium no longer stops the whole service; the reason is shown in the settings.
+
+### Upgrade notes
+
+- Run `php artisan migrate`. After that `uuid` and `client_uuid` are unique within a shop; the migration cannot be rolled back once two shops share one.
+- Behind a proxy, tunnel or CDN set `TRUSTED_PROXIES`, otherwise all clients count as one address.
+- A printer or terminal outside `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` needs `RESTAURANT_DEVICE_NETWORKS`; a payment gateway on the same computer needs `127.0.0.1/32` there. A sync server in a private network needs `RESTAURANT_SYNC_ALLOW_PRIVATE=true`.
+- Add the headers from the nginx examples in `docs/kassa-sklad.md` and `docs/restaurant.md` by hand: `/kassa/` is served without Laravel.
+- Changing the PIN of the cook signs the kitchen screen out.
 
 ## [v3.0.3] - 2026-09-27
 

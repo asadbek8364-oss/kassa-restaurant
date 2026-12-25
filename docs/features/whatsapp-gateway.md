@@ -63,7 +63,8 @@ Di `CrmAutomationService@processCampaign()`:
 - Jalankan service sebagai user biasa, bukan root: Chromium di bawah root (atau di sistem yang melarang user namespace)
   tidak punya sandbox. Service tetap berjalan tanpa sandbox dan menulis peringatan di log
 - Chrome bawaan Puppeteer versinya tetap dan tidak ikut update keamanan. Lebih aman memakai Chrome dari sistem:
-  `PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable`
+  `PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable`, dan pasang paket dengan `PUPPETEER_SKIP_DOWNLOAD=true npm ci`
+  — Chrome bawaan tidak diunduh, dan `extract-zip` (celah yang belum diperbaiki pembuatnya) tidak dipakai
 - Session persistent via `LocalAuth` — tidak perlu scan ulang tiap restart
 - Rate limit: WhatsApp Web punya batas pengiriman, hindari >100 pesan berturut-turut
 - ToS: whatsapp-web.js menggunakan WhatsApp Web secara tidak resmi

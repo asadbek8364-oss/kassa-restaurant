@@ -8,8 +8,8 @@ use App\Models\TransactionTender;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
+use RuntimeException;
 use Tests\TestCase;
 
 class PaymentWebhookTest extends TestCase
@@ -251,11 +251,13 @@ class PaymentWebhookTest extends TestCase
     public function test_internal_error_text_stays_out_of_the_response(): void
     {
         $this->enableGateways();
-        Schema::drop('transactions');
+        $midtrans = $this->createPendingTransaction('midtrans')->invoice;
+        $xendit = $this->createPendingTransaction('xendit')->invoice;
+        Transaction::updating(fn () => throw new RuntimeException('SQLSTATE[HY000]: /var/www/app secret'));
 
         foreach ([
-            $this->postJson(route('webhooks.midtrans'), $this->midtransPayload('TRX-1', '150000')),
-            $this->xendit(['external_id' => 'TRX-1', 'status' => 'PAID', 'id' => 'xnd-1', 'amount' => 150000]),
+            $this->postJson(route('webhooks.midtrans'), $this->midtransPayload($midtrans, '150000')),
+            $this->xendit(['external_id' => $xendit, 'status' => 'PAID', 'id' => 'xnd-1', 'amount' => 150000]),
         ] as $response) {
             $response->assertStatus(500)->assertExactJson(['status' => 'error', 'message' => 'Webhook processing failed']);
         }
